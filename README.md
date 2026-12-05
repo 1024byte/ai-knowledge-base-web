@@ -66,7 +66,7 @@ npm run preview
 ## 项目结构
 
 ```
-frontend/
+ai-knowledge-base-web/
 ├── src/
 │   ├── api/              # API 接口
 │   ├── assets/           # 静态资源
