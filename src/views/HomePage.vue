@@ -7,6 +7,7 @@
       </div>
       <div class="dash-actions">
         <el-radio-group v-model="days" size="small" @change="() => load()">
+          <el-radio-button :label="1">今日</el-radio-button>
           <el-radio-button :label="7">近 7 天</el-radio-button>
           <el-radio-button :label="30">近 30 天</el-radio-button>
           <el-radio-button :label="90">近 90 天</el-radio-button>
@@ -127,6 +128,7 @@
         <div class="panel biz-panel">
           <div class="panel-head">
             <span class="panel-title">业务占比</span>
+            <span class="panel-sub">{{ rangeLabel }}</span>
           </div>
           <div v-if="bizTotal === 0" class="panel-empty">暂无数据</div>
           <template v-else>
@@ -209,6 +211,9 @@ const summary = computed(() => stats.value?.summary ?? {
 
 /** 估算占比超阈值时提示条切换为告警样式；常驻占位，不引发重排 */
 const showWarning = computed(() => !!stats.value && stats.value.summary.estimatedRatio > 0.2)
+
+/** 当前统计区间文案：今日 / 近 N 天，避免把区间合计误读为当日用量 */
+const rangeLabel = computed(() => (days.value === 1 ? '今日' : `近 ${days.value} 天`))
 
 const daily = computed(() => stats.value?.daily ?? [])
 

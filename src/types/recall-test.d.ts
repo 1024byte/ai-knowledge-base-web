@@ -42,8 +42,10 @@ export interface RecallTestRequest {
   strategy: RetrievalStrategy
   /** 返回数量（Top-K），默认 5 */
   topK: number
-  /** 相似度阈值（0~1），低于该分数的结果将被过滤，默认 0.3 */
+  /** 向量余弦相似度阈值（0~1），仅 vector / hybrid 的向量路生效，默认 0.3 */
   threshold: number
+  /** BM25 相对分数阈值（0~1），0 表示不过滤，默认 0 */
+  bm25Threshold: number
   /** RRF 平滑系数 K，仅 hybrid 生效，默认 60 */
   rrfK: number
   /** 是否启用 Rerank 重排序，默认 false，hybrid / vector / bm25 均生效 */
@@ -128,6 +130,10 @@ export interface RecallTestResult {
   vectorMs: number | null
   /** BM25 检索耗时（毫秒） */
   bm25Ms: number | null
+  /** BM25 原始候选数（Top-K 截断后、阈值过滤前）；多查询未展开分路时为 null */
+  rawBm25Count: number | null
+  /** BM25 阈值过滤后的候选数；多查询未展开分路时为 null */
+  bm25FilteredCount: number | null
   /** Rerank 重排序耗时（毫秒） */
   rerankMs: number | null
   /** 本次是否实际执行了 Rerank（用户开启但候选为空时为 false） */

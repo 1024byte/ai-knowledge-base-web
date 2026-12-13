@@ -106,6 +106,18 @@
           />
           <div class="toolbar-right">
             <el-tooltip
+              :disabled="selectedRunRows.length >= 2"
+              content="请勾选至少 2 个同评测集的成功运行"
+              placement="top"
+            >
+              <span>
+                <el-button :disabled="selectedRunRows.length < 2" @click="openAblationCompare">
+                  <el-icon><DataAnalysis /></el-icon>
+                  <span>新建消融对比</span>
+                </el-button>
+              </span>
+            </el-tooltip>
+            <el-tooltip
               :disabled="!hasActiveRun"
               content="已有评测正在运行，请等待完成或先取消"
               placement="top"
@@ -120,12 +132,39 @@
           </div>
         </div>
 
-        <el-table v-loading="runLoading" :data="runs" stripe class="run-table">
+        <el-table
+          ref="runTableRef"
+          v-loading="runLoading"
+          :data="runs"
+          stripe
+          class="run-table"
+          @selection-change="onRunSelectionChange"
+        >
+          <el-table-column type="selection" width="44" :selectable="isRunSelectable" />
           <el-table-column label="运行名称" min-width="200">
             <template #default="{ row }">
               <el-link type="primary" :underline="false" @click="goRunDetail(row.id)">
                 {{ row.name }}
               </el-link>
+            </template>
+          </el-table-column>
+          <el-table-column label="版本 / 基线" width="170">
+            <template #default="{ row }">
+              <div class="version-cell">
+                <el-tag v-if="row.isRelease" size="small" type="success" effect="plain">
+                  {{ row.versionLabel || '已发布' }}
+                </el-tag>
+                <span v-else-if="row.versionLabel" class="version-text">{{ row.versionLabel }}</span>
+                <el-tag
+                  v-if="row.baselineId"
+                  size="small"
+                  :type="row.isDefaultBaseline ? 'success' : 'info'"
+                  effect="light"
+                >
+                  {{ row.isDefaultBaseline ? '默认基线' : '基线' }}
+                </el-tag>
+                <span v-if="!row.isRelease && !row.versionLabel && !row.baselineId" class="muted-text">-</span>
+              </div>
             </template>
           </el-table-column>
           <el-table-column prop="datasetName" label="评测集" width="180" />
@@ -147,9 +186,31 @@
               <span v-else class="progress-text">{{ row.progress }} / {{ row.totalCases }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="Hit Rate@5" width="110" align="center">
+          <el-table-column label="Hit Rate@5" width="150" align="center">
+            <template #header>
+              <el-tooltip
+                content="主口径为内容级（文本命中）：标注的证据文本出现在前 5 条才算命中；历史运行无内容级数据时回退切片级、文档级"
+                placement="top"
+              >
+                <span class="caliber-header">Hit Rate@5</span>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">
               <span v-if="row.hitRateAt5 != null" class="metric-value">{{ formatPercent(row.hitRateAt5) }}</span>
+              <span v-else class="muted-text">-</span>
+              <span v-if="row.hitRateLevel" class="caliber-tag">{{ caliberLabel(row.hitRateLevel) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="较基线 Hit@5" width="120" align="center">
+            <template #header>
+              <el-tooltip content="仅在与默认基线口径一致时计算差值，口径不同则显示 -" placement="top">
+                <span class="caliber-header">较基线 Hit@5</span>
+              </el-tooltip>
+            </template>
+            <template #default="{ row }">
+              <span v-if="row.deltaHitRateAt5 != null" class="metric-value" :class="deltaClass(row.deltaHitRateAt5)">
+                {{ formatDelta(row.deltaHitRateAt5) }}
+              </span>
               <span v-else class="muted-text">-</span>
             </template>
           </el-table-column>
@@ -218,6 +279,9 @@
       v-model="generateDialogVisible"
       title="从文档片段自动生成评测 Case"
       width="560px"
+      :close-on-click-modal="!generateRunning"
+      :close-on-press-escape="!generateRunning"
+      :show-close="!generateRunning"
     >
       <el-form :model="generateForm" label-width="130px">
         <el-form-item label="选择文档">
@@ -259,12 +323,33 @@
           :closable="false"
           title="说明"
           show-icon
-          description="调用本地 LLM 基于文档片段反向问出自然语言问题；问题以“片段所在文档”作为相关文档写入评测集，标签 auto-generated 便于后续人工审核"
+          description="调用本地 LLM 基于文档片段反向问出自然语言问题；任务在后台异步执行，生成过程可随时取消；单次最多处理 40 个片段。模型未返回有效问题的片段会自动跳过，最终 Case 数可能少于预计数量"
         />
+        <div v-if="generating || generateTask" class="generate-progress">
+          <el-progress
+            :percentage="generatePercent"
+            :color="generateProgressColor"
+            :stroke-width="8"
+          />
+          <div class="generate-progress-text">{{ generateProgressText }}</div>
+          <div v-if="generateTask?.errorMessage" class="generate-progress-error">
+            {{ generateTask.errorMessage }}
+          </div>
+        </div>
       </el-form>
       <template #footer>
-        <el-button @click="generateDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="generating" @click="confirmGenerate">开始生成</el-button>
+        <el-button v-if="generateRunning" @click="cancelGenerate">取消任务</el-button>
+        <el-button v-else @click="closeGenerateDialog">
+          {{ generateTask ? '关闭' : '取消' }}
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="generating"
+          :disabled="generateRunning"
+          @click="confirmGenerate"
+        >
+          开始生成
+        </el-button>
       </template>
     </el-dialog>
 
@@ -363,6 +448,58 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item label="证据切片">
+          <div class="chunk-select full-width">
+            <el-select
+              v-model="caseForm.relevantChunkIds"
+              multiple
+              filterable
+              clearable
+              class="full-width"
+              popper-class="chunk-select-popper"
+              :filter-method="filterChunkOptions"
+              :loading="chunkLoading"
+              :disabled="caseForm.relevantDocumentIds.length === 0"
+              placeholder="可选：不选则按文档级命中"
+              @visible-change="handleChunkSelectVisible"
+            >
+              <el-option-group
+                v-for="group in visibleChunkGroups"
+                :key="group.documentId"
+                :label="group.fileName"
+              >
+                <el-option
+                  v-for="chunk in group.chunks"
+                  :key="chunk.id"
+                  :label="chunkLabel(chunk)"
+                  :value="chunk.id"
+                >
+                  <div class="chunk-option">
+                    <div class="chunk-option-head">
+                      <span class="chunk-option-index">#{{ chunk.index + 1 }}</span>
+                      <span class="chunk-option-meta">{{ chunk.text.length }} 字</span>
+                    </div>
+                    <div class="chunk-option-text chunk-md" v-html="renderMarkdown(chunk.text)"></div>
+                  </div>
+                </el-option>
+              </el-option-group>
+            </el-select>
+            <div class="chunk-hint">
+              选择证据切片后按切片级命中；不选择则回退文档级命中。支持输入正文关键词搜索。
+            </div>
+            <div v-if="selectedChunkItems.length" class="chunk-selected">
+              <div class="chunk-selected-title">已选 {{ selectedChunkItems.length }} 个证据切片</div>
+              <div v-for="item in selectedChunkItems" :key="item.id" class="chunk-selected-item">
+                <div class="chunk-selected-head">
+                  <span class="chunk-option-index">#{{ item.index + 1 }}</span>
+                  <span class="chunk-selected-file">{{ item.fileName }}</span>
+                  <span class="chunk-option-meta">{{ item.text.length }} 字</span>
+                </div>
+                <div class="chunk-selected-text chunk-md" v-html="renderMarkdown(item.text)"></div>
+              </div>
+            </div>
+          </div>
+        </el-form-item>
         <el-form-item label="标签">
           <el-select
             v-model="caseForm.tags"
@@ -424,11 +561,15 @@
             </el-form-item>
             <el-form-item label="Top-K">
               <el-input-number v-model="runForm.topK" :min="1" :max="50" />
-              <span class="field-hint">上限 50</span>
+              <span class="field-hint">每路原始候选上限（1~50），阈值过滤后可能更少</span>
             </el-form-item>
-            <el-form-item label="相似度阈值">
+            <el-form-item v-if="runForm.strategy !== 'bm25'" label="向量相似度阈值">
               <el-slider v-model="runForm.threshold" :min="0" :max="1" :step="0.05" class="full-width" />
               <span class="muted-text small">{{ runForm.threshold }}</span>
+            </el-form-item>
+            <el-form-item v-if="runForm.strategy !== 'vector'" label="BM25 相对分数阈值">
+              <el-slider v-model="runForm.bm25Threshold" :min="0" :max="1" :step="0.05" class="full-width" />
+              <span class="muted-text small">{{ runForm.bm25Threshold }}（0 表示不过滤）</span>
             </el-form-item>
             <el-form-item v-if="runForm.strategy === 'hybrid'" label="RRF 平滑系数">
               <el-input-number v-model="runForm.rrfK" :min="1" :max="200" />
@@ -500,23 +641,42 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- ========== 新建消融对比 Dialog ========== -->
+    <el-dialog
+      v-model="ablationDialogVisible"
+      title="新建消融对比"
+      width="96%"
+      top="3vh"
+      destroy-on-close
+    >
+      <AblationComparePanel v-if="ablationDialogVisible" :run-ids="ablationRunIds" />
+      <template #footer>
+        <el-button @click="ablationDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, type UploadRequestOptions } from 'element-plus'
-import { Plus, Search, VideoPlay } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox, type TableInstance, type UploadRequestOptions } from 'element-plus'
+import { DataAnalysis, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
 import { evalApi } from '@/api/evaluation'
+import AblationComparePanel from '@/components/evaluation/AblationComparePanel.vue'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
 import { knowledgeManagementApi } from '@/api/knowledge-management'
+import { chunkApi } from '@/api/knowledge-chunk'
 import { paramApi } from '@/api/param'
+import { renderMarkdown } from '@/utils/markdown'
 import type { KnowledgeBaseItem } from '@/types/knowledge-base'
+import type { SavedChunkItem } from '@/types/knowledge-chunk'
 import type {
   EvalCaseVO,
   EvalDatasetDetailVO,
   EvalDatasetVO,
+  EvalGenerateTaskVO,
   EvalRunState,
   EvalRunVO
 } from '@/types/evaluation'
@@ -661,6 +821,7 @@ const handleImport = async (options: UploadRequestOptions) => {
 // ---------- 从文档生成 Case ----------
 const generateDialogVisible = ref(false)
 const generating = ref(false)
+const generateTask = ref<EvalGenerateTaskVO | null>(null)
 const kbDocuments = ref<{ id: number; title?: string; fileName?: string }[]>([])
 const generateForm = reactive({
   documentIds: [] as number[],
@@ -668,8 +829,103 @@ const generateForm = reactive({
   questionsPerChunk: 2
 })
 
+// 生成任务在后台异步执行，这里通过轮询任务状态展示进度
+let generateTimer: ReturnType<typeof setInterval> | null = null
+let generatePollFailures = 0
+
+const generateRunning = computed(() => {
+  const state = generateTask.value?.state
+  return state === 'PENDING' || state === 'RUNNING'
+})
+
+const generatePercent = computed(() => {
+  const task = generateTask.value
+  if (!task || !task.totalChunks) return 0
+  return Math.min(100, Math.round((task.processedChunks / task.totalChunks) * 100))
+})
+
+const generateProgressColor = computed(() => {
+  const state = generateTask.value?.state
+  if (state === 'SUCCESS') return '#22c55e'
+  if (state === 'FAILED') return '#ef4444'
+  if (state === 'CANCELED') return '#f59e0b'
+  return undefined
+})
+
+const generateProgressText = computed(() => {
+  const task = generateTask.value
+  if (!task) return '正在提交生成任务…'
+  const skipped = task.skippedChunks > 0 ? `，跳过 ${task.skippedChunks} 个片段` : ''
+  const base = `已处理片段 ${task.processedChunks}/${task.totalChunks}，已生成 ${task.generatedCount} 条${skipped}`
+  if (task.state === 'SUCCESS') return `${base}（完成）`
+  if (task.state === 'CANCELED') return `${base}（已取消，已生成内容保留）`
+  if (task.state === 'FAILED') return `${base}（失败）`
+  return `${base}，请保持页面打开`
+})
+
+const stopGeneratePolling = () => {
+  if (generateTimer) {
+    clearInterval(generateTimer)
+    generateTimer = null
+  }
+  generatePollFailures = 0
+}
+
+const finishGenerate = async (task: EvalGenerateTaskVO) => {
+  stopGeneratePolling()
+  if (task.state === 'SUCCESS') {
+    if (task.generatedCount === 0) {
+      ElMessage.warning(
+        `未能生成任何问题（跳过文档 ${task.skippedDocs}，跳过片段 ${task.skippedChunks}），` +
+        `请确认所选文档已完成切片`
+      )
+    } else if (task.skippedChunks > 0) {
+      ElMessage.warning(
+        `生成完成：新增 ${task.generatedCount} 条，${task.skippedChunks} 个片段未生成有效问题，已自动跳过`
+      )
+    } else {
+      ElMessage.success(
+        `生成完成：新增 ${task.generatedCount} 条，处理片段 ${task.processedChunks}/${task.totalChunks}`
+      )
+    }
+  } else if (task.state === 'CANCELED') {
+    ElMessage.info(`任务已取消，已生成 ${task.generatedCount} 条`)
+  } else {
+    ElMessage.error(task.errorMessage || '生成失败')
+  }
+  await reloadDetail()
+  await reloadDatasets()
+}
+
+const pollGenerateTask = (taskId: number) => {
+  stopGeneratePolling()
+  const tick = async () => {
+    try {
+      const task = await evalApi.getGenerateTask(taskId)
+      generateTask.value = task
+      generatePollFailures = 0
+      if (task.state !== 'PENDING' && task.state !== 'RUNNING') {
+        await finishGenerate(task)
+      }
+    } catch {
+      // 单次失败不终止；连续失败说明服务不可达，停止轮询避免无限重试
+      generatePollFailures += 1
+      if (generatePollFailures >= 5) {
+        stopGeneratePolling()
+        ElMessage.error('生成进度查询失败，请稍后刷新页面查看结果')
+      }
+    }
+  }
+  void tick()
+  generateTimer = setInterval(() => {
+    void tick()
+  }, 2000)
+}
+
 const openGenerateDialog = async () => {
   if (!detail.value) return
+  stopGeneratePolling()
+  generateTask.value = null
   generateForm.documentIds = []
   generateForm.chunksPerDoc = 5
   generateForm.questionsPerChunk = 2
@@ -689,33 +945,45 @@ const openGenerateDialog = async () => {
   }
 }
 
+const closeGenerateDialog = () => {
+  stopGeneratePolling()
+  generateDialogVisible.value = false
+}
+
 const confirmGenerate = async () => {
   if (!detail.value) return
   generating.value = true
+  generateTask.value = null
   try {
     const res = await evalApi.generateCases(detail.value.id, {
       documentIds: generateForm.documentIds.length ? generateForm.documentIds : undefined,
       chunksPerDoc: generateForm.chunksPerDoc,
       questionsPerChunk: generateForm.questionsPerChunk
     })
-    if (res.generated === 0) {
-      ElMessage.warning(
-        `未能生成任何问题（跳过文档 ${res.skippedDocs}，跳过片段 ${res.skippedChunks}），` +
-        `请确认所选文档已完成切片`
-      )
-    } else {
-      ElMessage.success(
-        `生成完成：新增 ${res.generated} 条，处理文档 ${res.processedDocs}/${res.totalDocs}`
-      )
-    }
-    generateDialogVisible.value = false
-    await reloadDetail()
-  } catch (e: any) {
-    ElMessage.error(e?.message ?? '生成失败')
+    pollGenerateTask(res.taskId)
+  } catch {
+    // 错误提示已由请求拦截器统一处理
   } finally {
     generating.value = false
   }
 }
+
+const cancelGenerate = async () => {
+  const task = generateTask.value
+  if (!task) return
+  try {
+    await evalApi.cancelGenerateTask(task.id)
+    ElMessage.info('已提交取消请求')
+  } catch {
+    // 错误提示已由请求拦截器统一处理
+  }
+}
+
+watch(generateDialogVisible, (visible) => {
+  if (!visible) stopGeneratePolling()
+})
+
+onUnmounted(stopGeneratePolling)
 
 // Case 编辑
 const caseDialogVisible = ref(false)
@@ -724,12 +992,129 @@ const editingCaseId = ref<number | null>(null)
 const caseForm = reactive<{
   query: string
   relevantDocumentIds: number[]
+  relevantChunkIds: number[]
   tags: string[]
   sortOrder: number
-}>({ query: '', relevantDocumentIds: [], tags: [], sortOrder: 0 })
+}>({ query: '', relevantDocumentIds: [], relevantChunkIds: [], tags: [], sortOrder: 0 })
 
 const docOptions = ref<Array<{ id: number; fileName: string }>>([])
 const docLoading = ref(false)
+const chunkLoading = ref(false)
+const chunkGroups = ref<Array<{ documentId: number; fileName: string; chunks: SavedChunkItem[] }>>([])
+
+watch(
+  () => caseDialogVisible.value,
+  (visible) => {
+    if (visible && caseForm.relevantDocumentIds.length) {
+      loadCaseChunks()
+    }
+  }
+)
+
+watch(
+  () => [...caseForm.relevantDocumentIds],
+  () => {
+    if (caseDialogVisible.value) {
+      loadCaseChunks()
+    }
+  }
+)
+
+async function loadCaseChunks() {
+  if (!caseForm.relevantDocumentIds.length) {
+    chunkGroups.value = []
+    caseForm.relevantChunkIds = []
+    return
+  }
+  chunkLoading.value = true
+  try {
+    const responses = await Promise.all(
+      caseForm.relevantDocumentIds.map((documentId) => chunkApi.getList(documentId))
+    )
+    chunkGroups.value = responses.map((res) => ({
+      documentId: res.documentId,
+      fileName: res.fileName,
+      chunks: res.chunks
+    }))
+    const validIds = new Set(responses.flatMap((res) => res.chunks.map((chunk) => chunk.id)))
+    const missingCount = caseForm.relevantChunkIds.filter((id) => !validIds.has(id)).length
+    if (missingCount > 0) {
+      ElMessage.warning(`${missingCount} 个证据切片已失效，请重新选择`)
+      caseForm.relevantChunkIds = caseForm.relevantChunkIds.filter((id) => validIds.has(id))
+    }
+  } finally {
+    chunkLoading.value = false
+  }
+}
+
+/** 去掉 Markdown 标记，用于下拉选中的短标签与搜索展示 */
+function stripMarkdown(text: string) {
+  return (text ?? '')
+    .replace(/^\s*(```|~~~).*$/gm, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/[*_~]/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function chunkPreview(text: string, max = 40) {
+  const normalized = stripMarkdown(text)
+  return normalized.length > max ? `${normalized.slice(0, max)}…` : normalized
+}
+
+/** 选中项在下拉框内的短标签，完整内容在下方「已选证据切片」中展示 */
+function chunkLabel(chunk: SavedChunkItem) {
+  return `#${chunk.index + 1} ${chunkPreview(chunk.text, 16)}`
+}
+
+/** 证据切片支持按正文关键词搜索，而不是只匹配短标签 */
+const chunkFilterKeyword = ref('')
+
+function filterChunkOptions(value: string) {
+  chunkFilterKeyword.value = value.trim().toLowerCase()
+}
+
+function handleChunkSelectVisible(visible: boolean) {
+  if (!visible) {
+    chunkFilterKeyword.value = ''
+  }
+}
+
+const visibleChunkGroups = computed(() => {
+  const keyword = chunkFilterKeyword.value
+  if (!keyword) return chunkGroups.value
+  return chunkGroups.value
+    .map((group) => ({
+      ...group,
+      chunks: group.chunks.filter(
+        (chunk) =>
+          (chunk.text ?? '').toLowerCase().includes(keyword) ||
+          `#${chunk.index + 1}`.includes(keyword)
+      )
+    }))
+    .filter((group) => group.chunks.length > 0)
+})
+
+/** 已选证据切片的完整内容，供保存前核对 */
+const selectedChunkItems = computed(() => {
+  const lookup = new Map<number, { id: number; index: number; text: string; fileName: string }>()
+  chunkGroups.value.forEach((group) => {
+    group.chunks.forEach((chunk) => {
+      lookup.set(chunk.id, {
+        id: chunk.id,
+        index: chunk.index,
+        text: chunk.text,
+        fileName: group.fileName
+      })
+    })
+  })
+  return caseForm.relevantChunkIds
+    .map((id) => lookup.get(id))
+    .filter((item): item is { id: number; index: number; text: string; fileName: string } => Boolean(item))
+})
 
 const searchDocuments = async (keyword: string) => {
   if (!detail.value) return
@@ -751,6 +1136,7 @@ const openCaseDialog = (row?: EvalCaseVO) => {
   editingCaseId.value = row?.id ?? null
   caseForm.query = row?.query ?? ''
   caseForm.relevantDocumentIds = row ? [...row.relevantDocumentIds] : []
+  caseForm.relevantChunkIds = row ? [...(row.relevantChunkIds ?? [])] : []
   caseForm.tags = row ? [...row.tags] : []
   caseForm.sortOrder = row?.sortOrder ?? 0
   // 预置已有关联文档，保证回显
@@ -774,6 +1160,7 @@ const confirmSaveCase = async () => {
     const payload = {
       query: caseForm.query.trim(),
       relevantDocumentIds: caseForm.relevantDocumentIds,
+      relevantChunkIds: caseForm.relevantChunkIds,
       tags: caseForm.tags,
       sortOrder: caseForm.sortOrder
     }
@@ -811,6 +1198,29 @@ const runDateRange = ref<[string, string] | null>(null)
 const runPage = ref(1)
 const runPageSize = ref(10)
 const runTotal = ref(0)
+const runTableRef = ref<TableInstance>()
+const selectedRunRows = ref<EvalRunVO[]>([])
+const ablationDialogVisible = ref(false)
+const ablationRunIds = ref<number[]>([])
+
+const isRunSelectable = (row: EvalRunVO) => row.state === 'SUCCESS'
+const onRunSelectionChange = (rows: EvalRunVO[]) => {
+  selectedRunRows.value = rows
+}
+
+const openAblationCompare = () => {
+  const selected = selectedRunRows.value
+  if (selected.length < 2 || selected.length > 10) {
+    ElMessage.warning('消融对比需勾选 2~10 个成功运行')
+    return
+  }
+  if (new Set(selected.map((run) => run.datasetId)).size !== 1) {
+    ElMessage.warning('消融对比仅支持同评测集的运行，请重新勾选')
+    return
+  }
+  ablationRunIds.value = selected.map((run) => run.id).sort((a, b) => a - b)
+  ablationDialogVisible.value = true
+}
 
 const hasActiveRun = computed(() =>
   runs.value.some((r) => r.state === 'PENDING' || r.state === 'RUNNING')
@@ -827,6 +1237,8 @@ const reloadRuns = async () => {
       page: runPage.value,
       size: runPageSize.value
     })
+    runTableRef.value?.clearSelection()
+    selectedRunRows.value = []
     runs.value = res.list
     runTotal.value = res.total
   } finally {
@@ -874,6 +1286,7 @@ const runForm = reactive({
   strategy: 'hybrid' as 'hybrid' | 'vector' | 'bm25',
   topK: 20,
   threshold: 0.3,
+  bm25Threshold: 0,
   rrfK: 60,
   enableRerank: true,
   rerankStage: 'fuse_rerank' as 'fuse_rerank' | 'rerank_fuse',
@@ -899,6 +1312,7 @@ const loadEffectiveParams = async () => {
       return Number.isFinite(v) ? v : undefined
     }
     runForm.threshold = num('retrieval.minScore') ?? num('retrieval.vectorMinScore') ?? runForm.threshold
+    runForm.bm25Threshold = num('retrieval.bm25MinScore') ?? runForm.bm25Threshold
     runForm.rrfK = num('retrieval.rrfK') ?? runForm.rrfK
     runForm.rerankThreshold = num('rerank.minScore') ?? runForm.rerankThreshold
     runForm.rerankMaxDocs = num('rerank.maxDocs') ?? runForm.rerankMaxDocs
@@ -931,6 +1345,7 @@ const confirmCreateRun = async () => {
       strategy: runForm.strategy,
       topK: runForm.topK,
       threshold: runForm.threshold,
+      bm25Threshold: runForm.bm25Threshold,
       rrfK: runForm.rrfK,
       enableRerank: runForm.enableRerank,
       rerankStage: runForm.strategy === 'hybrid' ? runForm.rerankStage : undefined,
@@ -980,7 +1395,17 @@ const stateLabel = (s: EvalRunState | null | undefined) => {
   return s ? map[s] : '-'
 }
 const formatPercent = (v: number) => `${(v * 100).toFixed(0)}%`
+const formatDelta = (v: number) => `${v > 0 ? '+' : ''}${(v * 100).toFixed(2)} pp`
+const deltaClass = (v: number) => (v > 0 ? 'delta-positive' : v < 0 ? 'delta-negative' : '')
 const formatTime = (iso: string | null | undefined) => (iso ? iso.replace('T', ' ').slice(0, 16) : '-')
+
+/** 列表 Hit@5 的口径标签：内容级（文本命中）为默认口径，历史运行可能回退到切片级/文档级 */
+const caliberLabels: Record<string, string> = {
+  CONTENT: '内容级',
+  CHUNK: '切片级',
+  DOCUMENT: '文档级',
+}
+const caliberLabel = (level?: string | null) => (level ? caliberLabels[level] ?? level : '')
 
 onMounted(async () => {
   try {
@@ -1075,7 +1500,191 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
+.caliber-header {
+  border-bottom: 1px dashed #94a3b8;
+  cursor: help;
+}
+
+.caliber-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  color: #64748b;
+  font-size: 11px;
+  line-height: 16px;
+}
+
 .progress-text { color: #475569; font-size: 13px; }
+
+.version-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chunk-select {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chunk-hint {
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* 下拉选项：展示片段正文，避免只看到截断的第一行 */
+:global(.chunk-select-popper) {
+  min-width: 520px;
+  max-width: 720px;
+}
+
+:global(.chunk-select-popper .el-select-dropdown__item) {
+  height: auto;
+  line-height: 1.5;
+  padding: 8px 12px;
+  white-space: normal;
+}
+
+:global(.chunk-select-popper .el-select-group__title) {
+  font-weight: 600;
+  color: #475569;
+}
+
+.chunk-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chunk-option-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chunk-option-index {
+  font-weight: 600;
+  color: #2563eb;
+}
+
+.chunk-option-meta {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.chunk-option-text {
+  font-size: 12px;
+  color: #475569;
+  max-height: 110px;
+  overflow: hidden;
+  word-break: break-all;
+}
+
+/* 切片正文按 Markdown 渲染（下拉项挂在 body 下，样式需全局） */
+:global(.chunk-md) {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #334155;
+  word-break: break-word;
+
+  p { margin: 0 0 4px; }
+  ul, ol { margin: 2px 0 4px; padding-left: 18px; }
+  li { margin: 1px 0; }
+  h1, h2, h3, h4, h5, h6 { margin: 4px 0; font-size: 13px; color: #1e293b; }
+  blockquote {
+    margin: 4px 0;
+    padding: 2px 8px;
+    border-left: 3px solid #cbd5e1;
+    background: #f8fafc;
+    color: #64748b;
+  }
+  pre {
+    margin: 4px 0;
+    padding: 6px 8px;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 4px;
+    overflow-x: auto;
+
+    code {
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font-size: 11px;
+    }
+  }
+  code {
+    padding: 1px 4px;
+    background: #f1f5f9;
+    border-radius: 3px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+  }
+  table { border-collapse: collapse; margin: 4px 0; }
+  th, td { border: 1px solid #e2e8f0; padding: 2px 6px; }
+  a { color: #2563eb; }
+  hr { border: none; border-top: 1px solid #e2e8f0; margin: 6px 0; }
+}
+
+/* 已选切片完整内容预览，保存前可核对 */
+.chunk-selected {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.chunk-selected-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.chunk-selected-item {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #fff;
+  border: 1px solid #eef2f7;
+}
+
+.chunk-selected-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.chunk-selected-file {
+  font-size: 12px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chunk-selected-text {
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.version-text {
+  font-size: 12px;
+  color: #475569;
+}
+
+.delta-positive { color: #16a34a; }
+.delta-negative { color: #dc2626; }
 
 .last-run-at {
   font-size: 12px;
@@ -1128,6 +1737,22 @@ onMounted(async () => {
   margin-left: 8px;
   color: #94a3b8;
   font-size: 12px;
+}
+
+.generate-progress {
+  margin-top: 12px;
+
+  .generate-progress-text {
+    margin-top: 8px;
+    color: #64748b;
+    font-size: 12px;
+  }
+
+  .generate-progress-error {
+    margin-top: 4px;
+    color: #ef4444;
+    font-size: 12px;
+  }
 }
 
 .full-width { width: 100%; }

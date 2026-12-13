@@ -2,10 +2,23 @@
   <div class="param-management">
     <div class="toolbar">
       <div class="toolbar-left">
+        <el-input
+          v-model="searchKeyword"
+          placeholder="搜索参数名 / 键 / 说明"
+          clearable
+          class="search-input"
+        >
+          <template #prefix>
+            <el-icon><Search /></el-icon>
+          </template>
+        </el-input>
         <el-button :loading="loading" @click="fetchParams">
           <el-icon :size="16"><Refresh /></el-icon>
           <span>刷新</span>
         </el-button>
+        <span v-if="searchKeyword" class="search-count">
+          匹配 {{ filteredParams.length }} / {{ params.length }} 项
+        </span>
       </div>
       <div class="toolbar-right">
         <el-button @click="openHistory">
@@ -22,16 +35,55 @@
     <div class="scope-hint">
       <el-icon :size="14"><InfoFilled /></el-icon>
       <span>
-        以下参数对所有知识库统一生效，生效优先级：全局已应用 &gt; 元数据默认值
+        以下参数对所有知识库统一生效，生效优先级：全局已应用 &gt; 元数据默认值；
+        编辑后需点击「应用」才生效，未应用的草稿以橙色标记。
       </span>
     </div>
 
     <div class="table-wrapper" v-loading="loading">
       <el-empty
-        v-if="!loading && params.length === 0"
-        description="暂无参数配置"
+        v-if="!loading && (searchKeyword ? filteredParams.length === 0 : params.length === 0)"
+        :description="searchKeyword ? '没有匹配的参数' : '暂无参数配置'"
         :image-size="120"
       />
+
+      <!-- 搜索态：扁平表格，带分组列 -->
+      <el-table
+        v-else-if="searchKeyword"
+        :data="filteredParams"
+        :header-cell-style="headerCellStyle"
+        row-key="paramKey"
+      >
+        <el-table-column label="分组" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" type="info" effect="plain">{{ row.category }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="参数" min-width="220">
+          <template #default="{ row }">
+            <param-cell :row="row" />
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="80" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="typeTagType(row.paramType)" effect="plain">
+              {{ row.paramType }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="生效值（编辑后需应用）" min-width="200" align="center">
+          <template #default="{ row }">
+            <effective-cell :row="row" @saved="onSaved" />
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="170" align="center" fixed="right">
+          <template #default="{ row }">
+            <action-cell :row="row" :is-admin="isAdmin" @apply="applyParam" @rollback="rollbackParam" />
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <!-- 非搜索态：分组 + 常用/高级折叠 -->
       <el-collapse v-else v-model="activeCollapse" class="param-collapse">
         <el-collapse-item
           v-for="group in groupedParams"
@@ -42,155 +94,93 @@
             <div class="collapse-title">
               <span class="collapse-title-name">{{ group.category }}</span>
               <span class="collapse-title-count">{{ group.items.length }} 项</span>
+              <span v-if="group.advancedCount" class="collapse-title-advanced">
+                含 {{ group.advancedCount }} 项高级
+              </span>
             </div>
           </template>
 
-          <el-table :data="group.items" :header-cell-style="headerCellStyle">
-            <el-table-column label="参数" min-width="220">
+          <!-- 常用参数 + 聚合行 -->
+          <el-table :data="group.basicRows" :header-cell-style="headerCellStyle" row-key="paramKey">
+            <el-table-column label="参数" min-width="240">
               <template #default="{ row }">
-                <div class="param-cell">
-                  <div class="param-name">
-                    {{ row.paramName }}
-                    <el-tooltip placement="top">
-                      <template #content>
-                        <div class="param-tip-content">
-                          <div>{{ row.description }}</div>
-                          <div class="param-tip-meta">默认值：{{ formatValue(row, row.defaultValue) }}</div>
-                          <div v-if="rangeText(row) !== '—'" class="param-tip-meta">
-                            取值范围：{{ rangeText(row) }}
-                          </div>
-                        </div>
-                      </template>
-                      <el-icon class="param-tip"><InfoFilled /></el-icon>
-                    </el-tooltip>
-                  </div>
-                  <div class="param-key">{{ row.paramKey }}</div>
-                </div>
+                <param-cell v-if="!row.__aggregate" :row="row" />
+                <aggregate-cell v-else :row="row" @expand="toggleAdvanced(group.category)" />
               </template>
             </el-table-column>
-
-            <el-table-column label="类型" width="90" align="center">
+            <el-table-column label="类型" width="80" align="center">
               <template #default="{ row }">
-                <el-tag size="small" :type="typeTagType(row.paramType)" effect="plain">
+                <el-tag v-if="!row.__aggregate" size="small" :type="typeTagType(row.paramType)" effect="plain">
                   {{ row.paramType }}
                 </el-tag>
+                <span v-else class="aggregate-type">聚合</span>
               </template>
             </el-table-column>
-
-            <el-table-column label="生效值" width="160" align="center">
+            <el-table-column label="生效值（编辑后需应用）" min-width="200" align="center">
               <template #default="{ row }">
-                <div class="effective-value">{{ formatValue(row, row.effectiveValue) }}</div>
-                <div class="value-state">
-                  <el-tag v-if="hasDraft(row)" size="small" type="warning">有草稿未应用</el-tag>
-                  <el-tag v-else-if="hasApplied(row)" size="small" type="success">全局已配置</el-tag>
-                  <span v-else class="value-state-default">使用默认值</span>
-                </div>
+                <effective-cell v-if="!row.__aggregate" :row="row" @saved="onSaved" />
+                <span v-else class="aggregate-value">{{ row.__displayValue }}</span>
               </template>
             </el-table-column>
-
-            <el-table-column label="已应用值" width="110" align="center">
+            <el-table-column label="操作" width="170" align="center" fixed="right">
               <template #default="{ row }">
-                <span :class="{ 'muted-value': row.appliedValue == null }">
-                  {{ formatValue(row, row.appliedValue) }}
-                </span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="草稿值" width="110" align="center">
-              <template #default="{ row }">
-                <span :class="{ 'muted-value': row.draftValue == null }">
-                  {{ formatValue(row, row.draftValue) }}
-                </span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="取值范围" width="110" align="center">
-              <template #default="{ row }">
-                {{ rangeText(row) }}
-              </template>
-            </el-table-column>
-
-            <el-table-column label="操作" width="210" align="center">
-              <template #default="{ row }">
-                <div class="action-btns">
-                  <el-button size="small" @click="openEdit(row)">编辑</el-button>
-                  <el-button
-                    v-if="isAdmin"
-                    size="small"
-                    type="primary"
-                    :disabled="!hasDraft(row)"
-                    @click="handleApply(row)"
-                  >
-                    应用
-                  </el-button>
-                  <el-button
-                    v-if="isAdmin"
-                    size="small"
-                    type="danger"
-                    :disabled="row.appliedValue == null && row.draftValue == null"
-                    @click="handleRollback(row)"
-                  >
-                    回退
-                  </el-button>
-                </div>
+                <action-cell
+                  v-if="!row.__aggregate"
+                  :row="row"
+                  :is-admin="isAdmin"
+                  @apply="applyParam"
+                  @rollback="rollbackParam"
+                />
+                <el-button v-else size="small" @click="toggleAdvanced(group.category)">
+                  展开明细
+                </el-button>
               </template>
             </el-table-column>
           </el-table>
+
+          <!-- 高级参数折叠区 -->
+          <div v-if="group.advancedItems.length" class="advanced-section">
+            <div class="advanced-toggle" @click="toggleAdvanced(group.category)">
+              <el-icon class="advanced-arrow" :class="{ 'is-open': advancedOpen.includes(group.category) }">
+                <ArrowRight />
+              </el-icon>
+              <span>高级设置（{{ group.advancedItems.length }} 项）</span>
+              <span class="advanced-hint">低频调优项，默认收起</span>
+            </div>
+            <el-table
+              v-show="advancedOpen.includes(group.category)"
+              :data="group.advancedItems"
+              :header-cell-style="headerCellStyle"
+              row-key="paramKey"
+              class="advanced-table"
+            >
+              <el-table-column label="参数" min-width="240">
+                <template #default="{ row }">
+                  <param-cell :row="row" />
+                </template>
+              </el-table-column>
+              <el-table-column label="类型" width="80" align="center">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="typeTagType(row.paramType)" effect="plain">
+                    {{ row.paramType }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="生效值（编辑后需应用）" min-width="200" align="center">
+                <template #default="{ row }">
+                  <effective-cell :row="row" @saved="onSaved" />
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="170" align="center" fixed="right">
+                <template #default="{ row }">
+                  <action-cell :row="row" :is-admin="isAdmin" @apply="applyParam" @rollback="rollbackParam" />
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
         </el-collapse-item>
       </el-collapse>
     </div>
-
-    <el-dialog
-      v-model="editVisible"
-      :title="`编辑参数 - ${editForm?.paramName ?? ''}`"
-      width="480px"
-      :close-on-click-modal="false"
-      destroy-on-close
-    >
-      <div class="edit-desc">
-        <div class="edit-desc-key">{{ editForm?.paramKey }}</div>
-        <div class="edit-desc-text">{{ editForm?.description }}</div>
-        <div v-if="editForm && rangeText(editForm) !== '—'" class="edit-desc-range">
-          取值范围：{{ rangeText(editForm) }}
-        </div>
-      </div>
-      <el-form label-width="90px" label-position="right" @submit.prevent>
-        <el-form-item label="参数值">
-          <el-input-number
-            v-if="editForm?.paramType === 'INT'"
-            v-model="editNumberValue"
-            :min="editMin"
-            :max="editMax"
-            :step="1"
-            controls-position="right"
-            style="width: 100%"
-          />
-          <el-input-number
-            v-else-if="editForm?.paramType === 'DOUBLE'"
-            v-model="editNumberValue"
-            :min="editMin"
-            :max="editMax"
-            :step="0.01"
-            :precision="4"
-            controls-position="right"
-            style="width: 100%"
-          />
-          <el-switch
-            v-else-if="editForm?.paramType === 'BOOLEAN'"
-            v-model="editBooleanValue"
-            active-text="是"
-            inactive-text="否"
-          />
-          <el-input v-else v-model="editStringValue" placeholder="请输入参数值" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <div class="dialog-footer">
-          <el-button @click="editVisible = false">取消</el-button>
-          <el-button type="primary" :loading="submitting" @click="handleSave">保存草稿</el-button>
-        </div>
-      </template>
-    </el-dialog>
 
     <el-drawer v-model="historyVisible" title="操作历史" size="640px">
       <div class="history-filter">
@@ -210,11 +200,7 @@
           />
         </el-select>
       </div>
-      <el-table
-        :data="historyList"
-        v-loading="historyLoading"
-        :header-cell-style="headerCellStyle"
-      >
+      <el-table :data="historyList" v-loading="historyLoading" :header-cell-style="headerCellStyle">
         <el-table-column prop="paramKey" label="参数键" min-width="180" show-overflow-tooltip />
         <el-table-column label="动作" width="90" align="center">
           <template #default="{ row }">
@@ -239,25 +225,24 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Clock, Delete, InfoFilled, Refresh } from '@element-plus/icons-vue'
+import { ArrowRight, Clock, Delete, InfoFilled, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { paramApi } from '@/api/param'
 import { useUserStore } from '@/stores/user'
 import type { ParamItemVO, ParamHistory, ParamType, ParamAction } from '@/types/param'
+import ParamCell from './components/ParamCell.vue'
+import EffectiveCell from './components/EffectiveCell.vue'
+import ActionCell from './components/ActionCell.vue'
+import AggregateCell from './components/AggregateCell.vue'
 
 const userStore = useUserStore()
 
 const params = ref<ParamItemVO[]>([])
 const loading = ref(false)
-const submitting = ref(false)
+const searchKeyword = ref('')
 const activeCollapse = ref<string[]>([])
+const advancedOpen = ref<string[]>([])
 let collapseInitialized = false
-
-const editVisible = ref(false)
-const editForm = ref<ParamItemVO | null>(null)
-const editNumberValue = ref(0)
-const editBooleanValue = ref(false)
-const editStringValue = ref('')
 
 const historyVisible = ref(false)
 const historyParamKey = ref('')
@@ -273,56 +258,137 @@ const headerCellStyle = {
 }
 
 const ADMIN_ROLES = ['OWNER', 'ADMIN']
-
 const isAdmin = computed(() => {
   const role = (userStore.user?.role || '').toUpperCase()
   return ADMIN_ROLES.includes(role)
 })
 
+/** 收进「高级设置」的参数键（低频调优项） */
+const ADVANCED_KEYS = new Set<string>([
+  // BM25 相对阈值仅用于召回测试/评测对照实验
+  'retrieval.bm25MinScore',
+  // 改写路由规则
+  'queryRewrite.router.pronounRegex',
+  'queryRewrite.router.shortQueryLen',
+  'queryRewrite.router.questionMarkers',
+  'queryRewrite.router.comparisonMarkers',
+  // 评测异常阈值分项（在常用区聚合展示）
+  'eval.compare.threshold.hitRate',
+  'eval.compare.threshold.recall',
+  'eval.compare.threshold.precision',
+  'eval.compare.threshold.mrr',
+  'eval.compare.threshold.ndcg',
+  'eval.compare.threshold.chunk.hitRate',
+  'eval.compare.threshold.chunk.recall',
+  'eval.compare.threshold.chunk.precision',
+  'eval.compare.threshold.chunk.mrr',
+  'eval.compare.threshold.chunk.ndcg'
+])
+
+/** 评测异常阈值聚合定义：常用区显示聚合行，分项收进高级 */
+const AGGREGATE_DEFS = [
+  {
+    category: '评测',
+    title: '文档级异常阈值',
+    desc: '文档级口径下 Hit/Recall/Precision/MRR/NDCG 与基线差值的异常判定阈值，5 个指标共用',
+    keys: [
+      'eval.compare.threshold.hitRate',
+      'eval.compare.threshold.recall',
+      'eval.compare.threshold.precision',
+      'eval.compare.threshold.mrr',
+      'eval.compare.threshold.ndcg'
+    ]
+  },
+  {
+    category: '评测',
+    title: '切片级异常阈值',
+    desc: '切片级口径下各指标与基线差值的异常判定阈值，比文档级更宽以避免误报，5 个指标共用',
+    keys: [
+      'eval.compare.threshold.chunk.hitRate',
+      'eval.compare.threshold.chunk.recall',
+      'eval.compare.threshold.chunk.precision',
+      'eval.compare.threshold.chunk.mrr',
+      'eval.compare.threshold.chunk.ndcg'
+    ]
+  }
+]
+
+/** 搜索过滤 */
+const filteredParams = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase()
+  if (!kw) return []
+  return params.value.filter((p) =>
+    p.paramName.toLowerCase().includes(kw) ||
+    p.paramKey.toLowerCase().includes(kw) ||
+    (p.description || '').toLowerCase().includes(kw)
+  )
+})
+
+const currentValue = (row: ParamItemVO): string =>
+  row.draftValue != null && row.draftValue !== row.appliedValue
+    ? row.draftValue
+    : row.effectiveValue
+
+/** 聚合行的展示值：所有分项一致显示该值，否则「混合」 */
+const aggregateDisplayValue = (keys: string[]): string => {
+  const vals = keys.map((k) => {
+    const p = params.value.find((x) => x.paramKey === k)
+    return p ? currentValue(p) : null
+  })
+  const first = vals[0]
+  if (first == null) return '—'
+  return vals.every((v) => v === first) ? first : '混合 · 展开查看'
+}
+
+/** 分组 + basic/advanced 拆分（仅非搜索态用） */
 const groupedParams = computed(() => {
   const groups = new Map<string, ParamItemVO[]>()
   params.value.forEach((item) => {
     const list = groups.get(item.category)
-    if (list) {
-      list.push(item)
-    } else {
-      groups.set(item.category, [item])
+    if (list) list.push(item)
+    else groups.set(item.category, [item])
+  })
+  return Array.from(groups, ([category, items]) => {
+    const sorted = [...items].sort((a, b) => a.sortOrder - b.sortOrder)
+    const advancedItems = sorted.filter((it) => ADVANCED_KEYS.has(it.paramKey))
+    const basicItems = sorted.filter((it) => !ADVANCED_KEYS.has(it.paramKey))
+
+    // 构造聚合行（插入常用区）
+    const basicRows: (ParamItemVO & { __aggregate?: boolean; __displayValue?: string; __desc?: string })[] =
+      [...basicItems]
+    const aggDefs = AGGREGATE_DEFS.filter((d) => d.category === category)
+    for (const def of aggDefs) {
+      basicRows.push({
+        paramKey: `__agg_${def.title}`,
+        paramName: def.title,
+        paramType: 'DOUBLE',
+        defaultValue: '',
+        minValue: null,
+        maxValue: null,
+        category,
+        description: def.desc,
+        sortOrder: 999,
+        appliedValue: null,
+        draftValue: null,
+        effectiveValue: '',
+        __aggregate: true,
+        __displayValue: aggregateDisplayValue(def.keys),
+        __desc: def.desc
+      } as any)
+    }
+
+    return {
+      category,
+      items: sorted,
+      basicRows,
+      advancedItems,
+      advancedCount: advancedItems.length
     }
   })
-  return Array.from(groups, ([category, items]) => ({
-    category,
-    items: [...items].sort((a, b) => a.sortOrder - b.sortOrder)
-  }))
 })
-
-const parseNum = (v: string | null | undefined): number | null => {
-  if (v == null || v === '') return null
-  const n = Number(v)
-  return Number.isNaN(n) ? null : n
-}
-
-const editMin = computed(() => parseNum(editForm.value?.minValue) ?? undefined)
-const editMax = computed(() => parseNum(editForm.value?.maxValue) ?? undefined)
-
-const formatValue = (row: ParamItemVO, value: string | null): string => {
-  if (value == null) return '—'
-  if (row.paramType === 'BOOLEAN') return value === 'true' ? '是' : '否'
-  return value
-}
-
-const hasApplied = (row: ParamItemVO) => row.appliedValue != null
 
 const hasDraft = (row: ParamItemVO) =>
   row.draftValue != null && row.draftValue !== row.appliedValue
-
-const rangeText = (row: ParamItemVO | null): string => {
-  if (!row) return '—'
-  if (row.paramType !== 'INT' && row.paramType !== 'DOUBLE') return '—'
-  const min = row.minValue ?? ''
-  const max = row.maxValue ?? ''
-  if (!min && !max) return '—'
-  return `${min} ~ ${max}`
-}
 
 const typeTagType = (t: ParamType) => {
   if (t === 'INT') return 'primary'
@@ -332,19 +398,24 @@ const typeTagType = (t: ParamType) => {
 }
 
 const actionText = (a: ParamAction) => {
-  const map: Record<ParamAction, string> = {
-    SAVE: '保存',
-    APPLY: '应用',
-    ROLLBACK: '回退',
-    RESET: '重置'
-  }
+  const map: Record<ParamAction, string> = { SAVE: '保存', APPLY: '应用', ROLLBACK: '回退', RESET: '重置' }
   return map[a] || a
 }
-
 const actionTagType = (a: ParamAction) => {
   if (a === 'APPLY') return 'success'
   if (a === 'ROLLBACK' || a === 'RESET') return 'danger'
   return 'info'
+}
+
+const toggleAdvanced = (category: string) => {
+  const idx = advancedOpen.value.indexOf(category)
+  if (idx >= 0) advancedOpen.value.splice(idx, 1)
+  else advancedOpen.value.push(category)
+}
+
+const onSaved = () => {
+  // 行内编辑存草稿后局部刷新（聚合行展示值依赖 currentValue）
+  fetchParams()
 }
 
 const fetchParams = async () => {
@@ -352,130 +423,16 @@ const fetchParams = async () => {
   try {
     params.value = await paramApi.getList()
     if (!collapseInitialized && params.value.length > 0) {
-      activeCollapse.value = groupedParams.value.map((group) => group.category)
+      // 默认展开除「评测」外的所有分组
+      activeCollapse.value = groupedParams.value
+        .map((g) => g.category)
+        .filter((c) => c !== '评测')
       collapseInitialized = true
     }
   } catch {
     params.value = []
   } finally {
     loading.value = false
-  }
-}
-
-const openEdit = (row: ParamItemVO) => {
-  editForm.value = row
-  const current = row.draftValue ?? row.effectiveValue
-  if (row.paramType === 'BOOLEAN') {
-    editBooleanValue.value = current === 'true'
-  } else if (row.paramType === 'INT' || row.paramType === 'DOUBLE') {
-    editNumberValue.value = parseNum(current) ?? 0
-  } else {
-    editStringValue.value = current
-  }
-  editVisible.value = true
-}
-
-const handleSave = async () => {
-  if (!editForm.value) return
-
-  let value = ''
-  if (editForm.value.paramType === 'BOOLEAN') {
-    value = editBooleanValue.value ? 'true' : 'false'
-  } else if (editForm.value.paramType === 'INT' || editForm.value.paramType === 'DOUBLE') {
-    const num = editNumberValue.value
-    if (num == null || Number.isNaN(num)) {
-      ElMessage.warning('请输入有效的数值')
-      return
-    }
-    if (editMin.value != null && num < editMin.value) {
-      ElMessage.warning(`参数值不能小于 ${editMin.value}`)
-      return
-    }
-    if (editMax.value != null && num > editMax.value) {
-      ElMessage.warning(`参数值不能大于 ${editMax.value}`)
-      return
-    }
-    value = String(num)
-  } else {
-    value = editStringValue.value
-  }
-
-  if (value === '') {
-    ElMessage.warning('请输入参数值')
-    return
-  }
-
-  submitting.value = true
-  try {
-    await paramApi.save({
-      paramKey: editForm.value.paramKey,
-      paramValue: value
-    })
-    ElMessage.success('草稿已保存')
-    editVisible.value = false
-    fetchParams()
-  } catch {
-    // 错误提示已由请求拦截器统一处理
-  } finally {
-    submitting.value = false
-  }
-}
-
-const handleApply = async (row: ParamItemVO) => {
-  if (!hasDraft(row)) return
-  submitting.value = true
-  try {
-    await paramApi.apply({ paramKey: row.paramKey })
-    ElMessage.success('参数已应用并生效')
-    fetchParams()
-  } catch {
-    // 错误提示已由请求拦截器统一处理
-  } finally {
-    submitting.value = false
-  }
-}
-
-const handleRollback = async (row: ParamItemVO) => {
-  try {
-    await ElMessageBox.confirm(
-      `确认将「${row.paramName}」回退到默认值？全局的草稿与已应用配置将被删除。`,
-      '回退确认',
-      { type: 'warning', confirmButtonText: '确认回退', cancelButtonText: '取消' }
-    )
-  } catch {
-    return
-  }
-  submitting.value = true
-  try {
-    await paramApi.rollback({ paramKey: row.paramKey })
-    ElMessage.success('已回退到默认值')
-    fetchParams()
-  } catch {
-    // 错误提示已由请求拦截器统一处理
-  } finally {
-    submitting.value = false
-  }
-}
-
-const handleResetGlobal = async () => {
-  try {
-    await ElMessageBox.confirm(
-      '确认清空全局参数配置？所有草稿与已应用配置将被删除，参数将回退到元数据默认值。',
-      '重置确认',
-      { type: 'warning', confirmButtonText: '确认重置', cancelButtonText: '取消' }
-    )
-  } catch {
-    return
-  }
-  submitting.value = true
-  try {
-    await paramApi.reset()
-    ElMessage.success('全局配置已清空')
-    fetchParams()
-  } catch {
-    // 错误提示已由请求拦截器统一处理
-  } finally {
-    submitting.value = false
   }
 }
 
@@ -495,6 +452,56 @@ const fetchHistory = async () => {
     historyList.value = []
   } finally {
     historyLoading.value = false
+  }
+}
+
+// 暴露给子组件的方法
+const applyParam = async (row: ParamItemVO) => {
+  if (!hasDraft(row)) return
+  try {
+    await paramApi.apply({ paramKey: row.paramKey })
+    ElMessage.success('参数已应用并生效')
+    fetchParams()
+  } catch {
+    /* 拦截器统一处理 */
+  }
+}
+
+const rollbackParam = async (row: ParamItemVO) => {
+  try {
+    await ElMessageBox.confirm(
+      `确认将「${row.paramName}」回退到默认值？全局的草稿与已应用配置将被删除。`,
+      '回退确认',
+      { type: 'warning', confirmButtonText: '确认回退', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await paramApi.rollback({ paramKey: row.paramKey })
+    ElMessage.success('已回退到默认值')
+    fetchParams()
+  } catch {
+    /* 拦截器统一处理 */
+  }
+}
+
+const handleResetGlobal = async () => {
+  try {
+    await ElMessageBox.confirm(
+      '确认清空全局参数配置？所有草稿与已应用配置将被删除，参数将回退到元数据默认值。',
+      '重置确认',
+      { type: 'warning', confirmButtonText: '确认重置', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await paramApi.reset()
+    ElMessage.success('全局配置已清空')
+    fetchParams()
+  } catch {
+    /* 拦截器统一处理 */
   }
 }
 
@@ -524,6 +531,15 @@ onMounted(() => {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+
+  .search-input {
+    width: 280px;
+  }
+
+  .search-count {
+    font-size: 12px;
+    color: #94a3b8;
+  }
 }
 
 .toolbar-right {
@@ -547,10 +563,6 @@ onMounted(() => {
   .el-icon {
     flex-shrink: 0;
     color: #6366f1;
-  }
-
-  strong {
-    color: #4338ca;
   }
 }
 
@@ -609,103 +621,73 @@ onMounted(() => {
     font-weight: 400;
     color: #94a3b8;
   }
+
+  .collapse-title-advanced {
+    font-size: 11px;
+    color: #a78bfa;
+    background: #f5f3ff;
+    padding: 1px 8px;
+    border-radius: 10px;
+  }
 }
 
-.param-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.advanced-section {
+  margin-top: 8px;
+  border-top: 1px dashed #e2e8f0;
+  padding-top: 4px;
 
-  .param-name {
+  .advanced-toggle {
     display: flex;
     align-items: center;
-    gap: 4px;
-    font-weight: 600;
-    color: #1e293b;
+    gap: 8px;
+    padding: 8px 12px;
+    cursor: pointer;
+    font-size: 13px;
+    color: #64748b;
+    border-radius: 6px;
+    user-select: none;
 
-    .param-tip {
-      font-size: 13px;
-      color: #94a3b8;
-      cursor: help;
+    &:hover {
+      background: #f8fafc;
+      color: #6366f1;
+    }
+
+    .advanced-arrow {
+      transition: transform 0.2s;
+      font-size: 12px;
+
+      &.is-open {
+        transform: rotate(90deg);
+      }
+    }
+
+    .advanced-hint {
+      margin-left: auto;
+      font-size: 11px;
+      color: #cbd5e1;
     }
   }
 
-  .param-key {
-    font-size: 12px;
-    color: #94a3b8;
-    font-family: monospace;
+  .advanced-table {
+    :deep(.el-table) {
+      background: #fafbfc;
+    }
   }
 }
 
-.param-tip-content {
-  max-width: 260px;
-  line-height: 1.6;
-
-  .param-tip-meta {
-    margin-top: 4px;
-    color: #c7d2fe;
-  }
+.aggregate-type {
+  font-size: 11px;
+  color: #a78bfa;
+  background: #f5f3ff;
+  padding: 1px 8px;
+  border-radius: 10px;
 }
 
-.effective-value {
+.aggregate-value {
   font-size: 15px;
   font-weight: 700;
-  color: #6366f1;
+  color: #a78bfa;
   font-variant-numeric: tabular-nums;
-}
-
-.value-state {
-  margin-top: 4px;
-
-  .value-state-default {
-    font-size: 12px;
-    color: #94a3b8;
-  }
-}
-
-.muted-value {
-  color: #cbd5e1;
-}
-
-.action-btns {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.edit-desc {
-  margin-bottom: 16px;
-  padding: 12px 14px;
-  background: #f8fafc;
-  border: 1px solid #eef2f7;
-  border-radius: 8px;
-
-  .edit-desc-key {
-    font-size: 13px;
-    font-weight: 600;
-    color: #6366f1;
-    font-family: monospace;
-  }
-
-  .edit-desc-text {
-    margin-top: 4px;
-    font-size: 13px;
-    color: #475569;
-  }
-
-  .edit-desc-range {
-    margin-top: 4px;
-    font-size: 12px;
-    color: #94a3b8;
-  }
-}
-
-.dialog-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
 }
 
 .history-filter {

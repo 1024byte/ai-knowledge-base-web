@@ -85,33 +85,59 @@
 
     <!-- 汇总指标卡片 -->
     <template v-if="run.metricsSummary">
+      <div v-if="metricLevel !== 'DOCUMENT'" class="granularity-note">
+        <el-tag :type="metricLevel === 'CONTENT' ? 'warning' : 'success'" effect="plain" size="small">
+          {{ metricLevelLabel }}主口径
+        </el-tag>
+        <span v-if="metricLevel === 'CONTENT'">
+          多标签 + 子串匹配（允许命中重叠副本）：已标注证据切片
+          {{ run.metricsSummary.chunkAnnotatedCount }} 个 Case，其余
+          {{ run.metricsSummary.documentLevelCount ?? 0 }} 个按文档级统计；
+          切片级精确匹配与文档级结果见下方「口径诊断」。
+        </span>
+        <span v-else>
+          已标注证据切片 {{ run.metricsSummary.chunkAnnotatedCount }} 个 Case，
+          其余 {{ run.metricsSummary.documentLevelCount ?? 0 }} 个按文档级统计；
+          文档级对照见下方「口径诊断」。
+        </span>
+      </div>
       <el-row :gutter="16" class="metrics-grid">
         <el-col :xs="12" :sm="6">
           <div class="metric-card metric-card--primary">
             <div class="metric-label">Hit Rate@5</div>
-            <div class="metric-value-big">{{ formatPercent(run.metricsSummary!.hitRate['5']) }}</div>
-            <div class="metric-sub">主指标 · Top-5 命中占比</div>
+            <div class="metric-value-big">{{ formatPercent(primaryHitRate['5']) }}</div>
+            <div class="metric-sub">
+              {{ metricLevelLabel }} · Top-5 命中占比
+              <template v-if="metricLevel !== 'DOCUMENT'">
+                （文档级 {{ formatPercent(run.metricsSummary.hitRate['5']) }}）
+              </template>
+            </div>
           </div>
         </el-col>
         <el-col :xs="12" :sm="6">
           <div class="metric-card">
             <div class="metric-label">MRR</div>
-            <div class="metric-value-big">{{ run.metricsSummary.mrr.toFixed(2) }}</div>
-            <div class="metric-sub">平均倒数排名</div>
+            <div class="metric-value-big">{{ primaryMrr.toFixed(2) }}</div>
+            <div class="metric-sub">{{ metricLevelLabel }} · 平均倒数排名</div>
           </div>
         </el-col>
         <el-col :xs="12" :sm="6">
           <div class="metric-card">
             <div class="metric-label">NDCG@10</div>
-            <div class="metric-value-big">{{ run.metricsSummary.ndcg['10'].toFixed(2) }}</div>
-            <div class="metric-sub">归一化折损累计增益</div>
+            <div class="metric-value-big">{{ (primaryNdcg['10'] ?? 0).toFixed(2) }}</div>
+            <div class="metric-sub">{{ metricLevelLabel }} · 归一化折损累计增益</div>
           </div>
         </el-col>
         <el-col :xs="12" :sm="6">
           <div class="metric-card">
             <div class="metric-label">Hit Rate@10</div>
-            <div class="metric-value-big">{{ formatPercent(run.metricsSummary.hitRate['10']) }}</div>
-            <div class="metric-sub">Top-10 命中占比</div>
+            <div class="metric-value-big">{{ formatPercent(primaryHitRate['10']) }}</div>
+            <div class="metric-sub">
+              {{ metricLevelLabel }} · Top-10 命中占比
+              <template v-if="metricLevel !== 'DOCUMENT'">
+                （文档级 {{ formatPercent(run.metricsSummary.hitRate['10']) }}）
+              </template>
+            </div>
           </div>
         </el-col>
 
@@ -226,12 +252,32 @@
       <p>运行进行中（{{ run.progress }} / {{ run.totalCases }}），指标将在结束后生成。</p>
     </div>
 
+    <!-- 基线对比 -->
+    <BaselineComparePanel
+      v-if="run.metricsSummary"
+      :run-id="runId"
+      :dataset-id="run.datasetId"
+      :state="run.state"
+      :run-name="run.name"
+    />
+
     <!-- 分 K 指标表 -->
     <template v-if="run.metricsSummary">
       <section class="section-card">
-        <h3 class="section-title">分 K 指标</h3>
+        <h3 class="section-title">
+          分 K 指标
+          <el-tag
+            v-if="metricLevel !== 'DOCUMENT'"
+            size="small"
+            :type="metricLevel === 'CONTENT' ? 'warning' : 'success'"
+            effect="plain"
+            class="level-tag"
+          >
+            {{ metricLevelLabel }}
+          </el-tag>
+        </h3>
         <p class="section-note">
-          分母为成功 Case 数；Precision 分母取实际返回去重文档数；NDCG 仅统计 @10；CANCELED 时展示已完成部分的指标。
+          当前口径：{{ metricLevelLabel }}；分母为成功 Case 数；Precision 分母取实际返回去重项；NDCG 仅统计 @10；CANCELED 时展示已完成部分的指标。
         </p>
         <el-table :data="kRows" stripe size="default" class="k-table">
           <el-table-column prop="k" label="K" width="80" align="center">
@@ -251,6 +297,72 @@
           </el-table-column>
         </el-table>
       </section>
+
+      <!-- 阶段耗时：定位时间花在检索链路的哪个环节 -->
+      <section v-if="stageRows.length" class="section-card">
+        <h3 class="section-title">阶段耗时</h3>
+        <p class="section-note">
+          各阶段分别统计，占比按已知阶段平均值计算；「其它」为总耗时减去各阶段后的剩余开销（融合、组装等）。
+          阶段 P50 / P95 只代表该阶段自身，不能用总耗时的 P50 归因到某个阶段。
+        </p>
+        <el-table :data="stageRows" stripe size="default" class="k-table">
+          <el-table-column prop="label" label="阶段" width="140" align="center" />
+          <el-table-column label="平均" width="110" align="center">
+            <template #default="{ row }">{{ row.avg == null ? '-' : row.avg + ' ms' }}</template>
+          </el-table-column>
+          <el-table-column label="P50" width="110" align="center">
+            <template #default="{ row }">{{ row.p50 == null ? '-' : row.p50 + ' ms' }}</template>
+          </el-table-column>
+          <el-table-column label="P95" width="110" align="center">
+            <template #default="{ row }">{{ row.p95 == null ? '-' : row.p95 + ' ms' }}</template>
+          </el-table-column>
+          <el-table-column label="占比" min-width="180">
+            <template #default="{ row }">
+              <div v-if="row.share != null" class="stage-share">
+                <el-progress
+                  :percentage="Math.round(row.share * 100)"
+                  :stroke-width="8"
+                  :show-text="false"
+                  class="stage-share-bar"
+                />
+                <span class="stage-share-text">{{ (row.share * 100).toFixed(1) }}%</span>
+              </div>
+              <span v-else class="muted-text">-</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+
+      <!-- 口径诊断：多层口径并列对照，主口径之外只用于归因 -->
+      <section class="section-card">
+        <h3 class="section-title">口径诊断</h3>
+        <p class="section-note">
+          同一次运行在不同判定口径下的结果对照：文档级最宽松，切片级要求 chunk_id 精确匹配，
+          内容级允许命中携带同样文本的重叠副本。主指标采用{{ metricLevelLabel }}，其余仅用于归因。
+        </p>
+        <el-table :data="levelRows" stripe size="default" class="k-table">
+          <el-table-column prop="label" label="口径" width="120" align="center" />
+          <el-table-column label="Hit@1" width="100" align="center">
+            <template #default="{ row }">{{ formatPercent(row.hit1) }}</template>
+          </el-table-column>
+          <el-table-column label="Hit@3" width="100" align="center">
+            <template #default="{ row }">{{ formatPercent(row.hit3) }}</template>
+          </el-table-column>
+          <el-table-column label="Hit@5" width="100" align="center">
+            <template #default="{ row }">{{ formatPercent(row.hit5) }}</template>
+          </el-table-column>
+          <el-table-column label="Hit@10" width="100" align="center">
+            <template #default="{ row }">{{ formatPercent(row.hit10) }}</template>
+          </el-table-column>
+          <el-table-column label="MRR" width="90" align="center">
+            <template #default="{ row }">{{ row.mrr == null ? '-' : row.mrr.toFixed(2) }}</template>
+          </el-table-column>
+          <el-table-column label="NDCG@10" width="100" align="center">
+            <template #default="{ row }">{{ row.ndcg10 == null ? '-' : row.ndcg10.toFixed(2) }}</template>
+          </el-table-column>
+          <el-table-column prop="sample" label="样本 / 说明" min-width="200" />
+        </el-table>
+      </section>
     </template>
 
     <!-- Case 明细 -->
@@ -260,10 +372,26 @@
         <div class="case-filters">
           <el-switch v-model="filterOnlyMissed" active-text="只看未命中" />
           <el-switch v-model="filterOnlyFailed" active-text="只看失败" />
+          <el-tooltip content="开启后额外显示文档级、切片级等口径的命中结果，用于归因" placement="top">
+            <span class="switch-hint">
+              <el-switch v-model="showDiagnostic" active-text="诊断视图" />
+            </span>
+          </el-tooltip>
         </div>
       </div>
+      <p class="case-table-note">
+        「{{ metricLevelLabel }}命中」与页面顶部主指标一致；展开某条 Case 可看召回片段上的
+        <span class="inline-tag inline-tag--strong">证据切片</span>（标注的标准答案片段）与
+        <span class="inline-tag">相关文档</span>（所属文档在标注范围内）标记。
+      </p>
 
-      <el-table :data="filteredCases" stripe class="cases-table" @expand-change="onExpandChange">
+      <el-table
+        :data="filteredCases"
+        stripe
+        class="cases-table"
+        max-height="calc(100vh - 300px)"
+        @expand-change="onExpandChange"
+      >
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="case-expand-content">
@@ -331,8 +459,29 @@
                     <template v-if="expandInfo(row)?.rerankApplied">（含精排）</template>
                   </span>
                 </div>
-                <div class="expand-hint">
-                  文档级命中：片段所属文档在评测标注集合内即视为相关，同一文档的多个切片会同时标记。
+                <div v-if="caseStageItems(row).length" class="case-stage-latency">
+                  <span class="case-stage-title">阶段耗时</span>
+                  <span v-for="stage in caseStageItems(row)" :key="stage.key" class="case-stage-item">
+                    {{ stage.label }} {{ stage.value }}ms
+                  </span>
+                </div>
+                <div class="expand-hint recall-legend">
+                  <span class="legend-title">标记说明：</span>
+                  <span class="legend-item">
+                    <el-tag size="small" type="success" effect="dark" class="hit-tag">证据切片</el-tag>
+                    评测集标注的标准答案片段，切片级命中以此为准
+                  </span>
+                  <span class="legend-item">
+                    <el-tag size="small" type="success" class="hit-tag">相关文档</el-tag>
+                    片段所属文档在标注范围内，但不是标注的证据片段
+                  </span>
+                  <span class="legend-item">
+                    <el-tag size="small" type="warning" effect="dark" class="hit-tag">内容命中</el-tag>
+                    与标注证据正文重叠的片段（编号不同，切片级不计）
+                  </span>
+                  <span class="legend-item">
+                    绿色分数 = 编号精确命中；橙色分数 = 正文重叠命中
+                  </span>
                 </div>
                 <div
                   v-for="(item, idx) in expandInfo(row)?.items"
@@ -343,22 +492,34 @@
                   <div class="recall-main">
                     <div class="recall-source">
                       {{ item.source }}
-                      <el-tag
+                      <el-tooltip
                         v-if="row.relevantDocumentIds.includes(item.documentId)"
-                        size="small"
-                        type="success"
-                        class="hit-tag"
+                        content="该片段所属文档在评测集标注的相关文档内（文档级命中的判定依据）"
+                        placement="top"
                       >
-                        标注文档
-                      </el-tag>
+                        <el-tag size="small" type="success" effect="plain" class="hit-tag">相关文档</el-tag>
+                      </el-tooltip>
+                      <el-tooltip
+                        v-if="row.hitLevel === 'CHUNK' && row.relevantChunkIds?.includes(item.chunkId)"
+                        content="该片段就是评测集标注的标准证据切片（切片级命中的判定依据）"
+                        placement="top"
+                      >
+                        <el-tag size="small" type="success" effect="dark" class="hit-tag">证据切片</el-tag>
+                      </el-tooltip>
+                      <el-tooltip
+                        v-if="isContentHitItem(row, item, idx)"
+                        content="内容级命中：该片段与标注证据正文重叠（chunk 编号与标注切片不同），因此切片级不计命中"
+                        placement="top"
+                      >
+                        <el-tag size="small" type="warning" effect="dark" class="hit-tag">内容命中</el-tag>
+                      </el-tooltip>
                     </div>
                     <div
                       class="recall-content"
                       :class="{ 'is-clamped': !isRecallExpanded(row, item) }"
                       @click="toggleRecallExpand(row, item)"
-                    >
-                      {{ item.content }}
-                    </div>
+                      v-html="renderMarkdown(item.content)"
+                    ></div>
                     <button
                       v-if="isLongRecallContent(item.content)"
                       type="button"
@@ -368,7 +529,13 @@
                       {{ isRecallExpanded(row, item) ? '收起' : '展开全文' }}
                     </button>
                   </div>
-                  <div class="recall-score" :class="{ 'is-hit': row.relevantDocumentIds.includes(item.documentId) }">
+                  <div
+                    class="recall-score"
+                    :class="{
+                      'is-hit': isItemHit(row, item),
+                      'is-content-hit': isContentHitItem(row, item, idx)
+                    }"
+                  >
                     {{ formatScore(item.score) }}
                   </div>
                 </div>
@@ -388,26 +555,86 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="命中" width="80" align="center">
+        <el-table-column
+          v-if="showDiagnostic && metricLevel !== 'DOCUMENT'"
+          label="文档级命中"
+          width="100"
+          align="center"
+        >
           <template #default="{ row }">
             <el-icon v-if="row.hit" color="#16a34a" :size="18"><Select /></el-icon>
             <el-icon v-else color="#dc2626" :size="18"><Close /></el-icon>
           </template>
         </el-table-column>
-        <el-table-column label="首个命中排名" width="120" align="center">
+        <el-table-column
+          v-if="showDiagnostic && chunkMetricsAvailable && metricLevel !== 'CHUNK'"
+          label="切片级命中"
+          width="100"
+          align="center"
+        >
           <template #default="{ row }">
-            <span v-if="row.firstHitRank" class="rank-badge">#{{ row.firstHitRank }}</span>
+            <el-icon v-if="row.chunkHit" color="#16a34a" :size="18"><Select /></el-icon>
+            <el-icon v-else-if="row.chunkHit === false" color="#dc2626" :size="18"><Close /></el-icon>
             <span v-else class="muted-text">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="Rec@5" width="90" align="center">
-          <template #default="{ row }">{{ formatPercent(row.recallAt5) }}</template>
+        <el-table-column width="110" align="center">
+          <template #header>
+            <el-tooltip :content="`主口径：${metricLevelLabel}，与页面顶部主指标一致`" placement="top">
+              <span class="th-hint">{{ metricLevelLabel }}命中</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <el-icon v-if="casePrimaryHit(row)" color="#16a34a" :size="18"><Select /></el-icon>
+            <el-icon v-else color="#dc2626" :size="18"><Close /></el-icon>
+          </template>
         </el-table-column>
-        <el-table-column label="NDCG@10" width="100" align="center">
-          <template #default="{ row }">{{ formatNumber(row.ndcgAt10) }}</template>
+        <el-table-column
+          v-if="showDiagnostic && contentMetricsAvailable && metricLevel !== 'CONTENT'"
+          label="内容级命中"
+          width="100"
+          align="center"
+        >
+          <template #default="{ row }">
+            <el-icon v-if="row.contentHit" color="#16a34a" :size="18"><Select /></el-icon>
+            <el-icon v-else-if="row.contentHit === false" color="#dc2626" :size="18"><Close /></el-icon>
+            <span v-else class="muted-text">-</span>
+          </template>
         </el-table-column>
-        <el-table-column label="MRR" width="80" align="center">
-          <template #default="{ row }">{{ formatNumber(row.mrr) }}</template>
+        <el-table-column width="120" align="center">
+          <template #header>
+            <el-tooltip :content="`召回结果中首个命中项的排名，按${metricLevelLabel}判定`" placement="top">
+              <span class="th-hint">首个命中排名</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <span v-if="casePrimaryFirstHitRank(row)" class="rank-badge">#{{ casePrimaryFirstHitRank(row) }}</span>
+            <span v-else class="muted-text">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column width="90" align="center">
+          <template #header>
+            <el-tooltip :content="`标注证据的召回覆盖比例，按${metricLevelLabel}判定`" placement="top">
+              <span class="th-hint">Rec@5</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">{{ formatPercent(casePrimaryRecallAt5(row)) }}</template>
+        </el-table-column>
+        <el-table-column width="100" align="center">
+          <template #header>
+            <el-tooltip :content="`归一化折损累计增益，按${metricLevelLabel}判定`" placement="top">
+              <span class="th-hint">NDCG@10</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">{{ formatNumber(casePrimaryNdcgAt10(row)) }}</template>
+        </el-table-column>
+        <el-table-column width="80" align="center">
+          <template #header>
+            <el-tooltip :content="`平均倒数排名，按${metricLevelLabel}判定`" placement="top">
+              <span class="th-hint">MRR</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">{{ formatNumber(casePrimaryMrr(row)) }}</template>
         </el-table-column>
         <el-table-column label="耗时" width="90" align="center">
           <template #default="{ row }">{{ row.totalMs == null ? '-' : `${row.totalMs}ms` }}</template>
@@ -451,12 +678,14 @@ import {
   WarningFilled
 } from '@element-plus/icons-vue'
 import { evalApi } from '@/api/evaluation'
+import BaselineComparePanel from '@/components/evaluation/BaselineComparePanel.vue'
 import type {
   EvalRunCaseDetailVO,
   EvalRunCaseVO,
   EvalRunDetailVO,
   EvalRunState
 } from '@/types/evaluation'
+import { renderMarkdown } from '@/utils/markdown'
 
 const route = useRoute()
 const router = useRouter()
@@ -495,6 +724,8 @@ const caseLoadingIds = ref<Set<number>>(new Set())
 const showSnapshot = ref(false)
 const filterOnlyMissed = ref(false)
 const filterOnlyFailed = ref(false)
+/** 诊断视图：展示切片级精确匹配等辅助列 */
+const showDiagnostic = ref(false)
 
 /** 已展开全文的召回片段，key = runCaseId-chunkId */
 const expandedRecallKeys = ref<Set<string>>(new Set())
@@ -502,7 +733,8 @@ const expandedRecallKeys = ref<Set<string>>(new Set())
 const recallKey = (row: EvalRunCaseVO, item: { chunkId: number }) => `${row.id}-${item.chunkId}`
 const isRecallExpanded = (row: EvalRunCaseVO, item: { chunkId: number }) =>
   expandedRecallKeys.value.has(recallKey(row, item))
-const isLongRecallContent = (text?: string) => (text?.length ?? 0) > 120
+const isLongRecallContent = (text?: string) =>
+  (text?.length ?? 0) > 120 || (text?.match(/\n/g)?.length ?? 0) >= 2
 const toggleRecallExpand = (row: EvalRunCaseVO, item: { chunkId: number }) => {
   const key = recallKey(row, item)
   const next = new Set(expandedRecallKeys.value)
@@ -594,16 +826,109 @@ const progressPercent = computed(() => {
   if (!run.value.totalCases) return 0
   return Math.round((run.value.progress / run.value.totalCases) * 100)
 })
+const chunkMetricsAvailable = computed(
+  () => (run.value.metricsSummary?.chunkAnnotatedCount ?? 0) > 0
+)
+// 内容级口径（多标签 + 子串匹配）：仅新版本运行有值
+const contentMetricsAvailable = computed(
+  () => Boolean(run.value.metricsSummary?.contentHitRate)
+)
+/** 主口径优先级：内容级 → 切片级 → 文档级 */
+const metricLevel = computed<'CONTENT' | 'CHUNK' | 'DOCUMENT'>(() => {
+  if (contentMetricsAvailable.value) return 'CONTENT'
+  return chunkMetricsAvailable.value ? 'CHUNK' : 'DOCUMENT'
+})
+const levelLabel = (level: 'CONTENT' | 'CHUNK' | 'DOCUMENT') => {
+  if (level === 'CONTENT') return '内容级'
+  return level === 'CHUNK' ? '切片级' : '文档级'
+}
+const metricLevelLabel = computed(() => levelLabel(metricLevel.value))
+const primaryHitRate = computed(() => {
+  const m = run.value.metricsSummary
+  if (!m) return {}
+  if (metricLevel.value === 'CONTENT') return m.contentHitRate ?? m.hitRate
+  return metricLevel.value === 'CHUNK' ? (m.chunkHitRate ?? m.hitRate) : m.hitRate
+})
+const primaryMrr = computed(() => {
+  const m = run.value.metricsSummary
+  if (!m) return 0
+  if (metricLevel.value === 'CONTENT') return m.contentMrr ?? m.mrr
+  return metricLevel.value === 'CHUNK' ? (m.chunkMrr ?? m.mrr) : m.mrr
+})
+const primaryNdcg = computed(() => {
+  const m = run.value.metricsSummary
+  if (!m) return {}
+  if (metricLevel.value === 'CONTENT') return m.contentNdcg ?? m.ndcg
+  return metricLevel.value === 'CHUNK' ? (m.chunkNdcg ?? m.ndcg) : m.ndcg
+})
 const kRows = computed(() => {
   const m = run.value.metricsSummary
   if (!m) return []
+  const useContent = metricLevel.value === 'CONTENT' && m.contentHitRate && m.contentRecall && m.contentPrecision
+  const useChunk = !useContent && metricLevel.value === 'CHUNK'
+    && m.chunkHitRate && m.chunkRecall && m.chunkPrecision
+  const hitRate = useContent ? m.contentHitRate! : (useChunk ? m.chunkHitRate! : m.hitRate)
+  const recall = useContent ? m.contentRecall! : (useChunk ? m.chunkRecall! : m.recall)
+  const precision = useContent ? m.contentPrecision! : (useChunk ? m.chunkPrecision! : m.precision)
+  const ndcg = useContent ? (m.contentNdcg ?? {}) : (useChunk ? (m.chunkNdcg ?? {}) : m.ndcg)
   return [1, 3, 5, 10].map((k) => ({
     k,
-    hitRate: m.hitRate[String(k)],
-    recall: m.recall[String(k)],
-    precision: m.precision[String(k)],
-    ndcg: k === 10 ? (m.ndcg['10'] ?? 0).toFixed(2) : '-'
+    hitRate: hitRate[String(k)],
+    recall: recall[String(k)],
+    precision: precision[String(k)],
+    ndcg: k === 10 ? (ndcg['10'] ?? 0).toFixed(2) : '-'
   }))
+})
+/** 口径诊断表：文档级 / 切片级 / 内容级并列对照 */
+const levelRows = computed(() => {
+  const m = run.value.metricsSummary
+  if (!m) return []
+  const rows: Array<{
+    label: string
+    hit1?: number
+    hit3?: number
+    hit5?: number
+    hit10?: number
+    mrr?: number | null
+    ndcg10?: number | null
+    sample: string
+  }> = [
+    {
+      label: '文档级',
+      hit1: m.hitRate?.['1'],
+      hit3: m.hitRate?.['3'],
+      hit5: m.hitRate?.['5'],
+      hit10: m.hitRate?.['10'],
+      mrr: m.mrr,
+      ndcg10: m.ndcg?.['10'],
+      sample: `全部成功 Case ${m.successCount ?? 0} 个`
+    }
+  ]
+  if (chunkMetricsAvailable.value) {
+    rows.push({
+      label: '切片级',
+      hit1: m.chunkHitRate?.['1'],
+      hit3: m.chunkHitRate?.['3'],
+      hit5: m.chunkHitRate?.['5'],
+      hit10: m.chunkHitRate?.['10'],
+      mrr: m.chunkMrr,
+      ndcg10: m.chunkNdcg?.['10'],
+      sample: `已标注证据切片 ${m.chunkAnnotatedCount ?? 0} 个 Case（chunk_id 精确匹配）`
+    })
+  }
+  if (contentMetricsAvailable.value) {
+    rows.push({
+      label: '内容级',
+      hit1: m.contentHitRate?.['1'],
+      hit3: m.contentHitRate?.['3'],
+      hit5: m.contentHitRate?.['5'],
+      hit10: m.contentHitRate?.['10'],
+      mrr: m.contentMrr,
+      ndcg10: m.contentNdcg?.['10'],
+      sample: `已标注证据切片 ${m.chunkAnnotatedCount ?? 0} 个 Case（允许命中重叠副本）`
+    })
+  }
+  return rows
 })
 const toDistributionRows = (distribution: Record<string, number> | null | undefined) =>
   Object.entries(distribution ?? {})
@@ -615,15 +940,97 @@ const pathDistributionRows = computed(() =>
 const strategyDistributionRows = computed(() =>
   toDistributionRows(run.value.metricsSummary?.rewriteStrategyDistribution)
 )
+/** 阶段耗时表：各阶段平均 / P50 / P95 + 其它剩余开销 */
+const stageRows = computed(() => {
+  const m = run.value.metricsSummary
+  const stageAvg = m?.stageAvgMs
+  if (!stageAvg || !Object.keys(stageAvg).length) return []
+  const labels: Record<string, string> = {
+    rewrite: '查询改写',
+    vector: '向量召回',
+    bm25: '关键词召回',
+    rerank: '重排'
+  }
+  const total = Number(m?.avgMs ?? 0)
+  const rows = Object.entries(stageAvg).map(([key, value]) => ({
+    key,
+    label: labels[key] ?? key,
+    avg: value,
+    p50: m?.stageP50Ms?.[key] ?? null,
+    p95: m?.stageP95Ms?.[key] ?? null,
+    share: total > 0 ? value / total : null
+  }))
+  const stageSum = rows.reduce((sum, row) => sum + (row.avg ?? 0), 0)
+  const other = total - stageSum
+  if (other > 0) {
+    rows.push({
+      key: 'other',
+      label: '其它（融合/组装）',
+      avg: other,
+      p50: null,
+      p95: null,
+      share: total > 0 ? other / total : null
+    })
+  }
+  return rows
+})
+
+/** 单条 Case 的非空阶段耗时，用于展开详情展示 */
+function caseStageItems(row: EvalRunCaseVO) {
+  const items: Array<{ key: string, label: string, value: number }> = []
+  if (typeof row.rewriteMs === 'number') items.push({ key: 'rewrite', label: '改写', value: row.rewriteMs })
+  if (typeof row.vectorMs === 'number') items.push({ key: 'vector', label: '向量召回', value: row.vectorMs })
+  if (typeof row.bm25Ms === 'number') items.push({ key: 'bm25', label: '关键词召回', value: row.bm25Ms })
+  if (typeof row.rerankMs === 'number') items.push({ key: 'rerank', label: '重排', value: row.rerankMs })
+  return items
+}
+
 const filteredCases = computed(() => {
   return cases.value.filter((c) => {
-    if (filterOnlyMissed.value && c.hit) return false
+    if (filterOnlyMissed.value && casePrimaryHit(c)) return false
     if (filterOnlyFailed.value && !c.errorMessage) return false
     return true
   })
 })
 
 // ---------- helpers ----------
+/** 该 Case 是否有内容级数据（老运行无 content_* 字段） */
+const hasContentData = (row: EvalRunCaseVO) =>
+  row.contentHit !== null && row.contentHit !== undefined
+/** 主口径命中：有内容级数据按内容级，否则按 Case 自身标注口径 */
+const casePrimaryHit = (row: EvalRunCaseVO) =>
+  hasContentData(row) ? Boolean(row.contentHit) : caseHit(row)
+const casePrimaryFirstHitRank = (row: EvalRunCaseVO) =>
+  hasContentData(row) ? row.contentFirstHitRank : caseFirstHitRank(row)
+const casePrimaryRecallAt5 = (row: EvalRunCaseVO) =>
+  hasContentData(row) ? row.contentRecallAt5 : caseRecallAt5(row)
+const casePrimaryNdcgAt10 = (row: EvalRunCaseVO) =>
+  hasContentData(row) ? row.contentNdcgAt10 : caseNdcgAt10(row)
+const casePrimaryMrr = (row: EvalRunCaseVO) =>
+  hasContentData(row) ? row.contentMrr : caseMrr(row)
+const caseHit = (row: EvalRunCaseVO) =>
+  row.hitLevel === 'CHUNK' ? Boolean(row.chunkHit) : row.hit
+const caseFirstHitRank = (row: EvalRunCaseVO) =>
+  row.hitLevel === 'CHUNK' ? row.chunkFirstHitRank : row.firstHitRank
+const caseRecallAt5 = (row: EvalRunCaseVO) =>
+  row.hitLevel === 'CHUNK' ? row.chunkRecallAt5 : row.recallAt5
+const caseNdcgAt10 = (row: EvalRunCaseVO) =>
+  row.hitLevel === 'CHUNK' ? row.chunkNdcgAt10 : row.ndcgAt10
+const caseMrr = (row: EvalRunCaseVO) =>
+  row.hitLevel === 'CHUNK' ? row.chunkMrr : row.mrr
+const isItemHit = (row: EvalRunCaseVO, item: { documentId: number; chunkId: number }) =>
+  row.hitLevel === 'CHUNK'
+    ? (row.relevantChunkIds ?? []).includes(item.chunkId)
+    : row.relevantDocumentIds.includes(item.documentId)
+/**
+ * 内容级首个命中项：编号与标注切片不同，但正文与标注证据重叠。
+ * 这类片段不会显示「证据切片」，单独用「内容命中」标记，避免排名与标记对不上。
+ */
+const isContentHitItem = (
+  row: EvalRunCaseVO,
+  item: { documentId: number; chunkId: number },
+  idx: number
+) => row.contentFirstHitRank === idx + 1 && !isItemHit(row, item)
 const stateTagType = (s: EvalRunState) => {
   switch (s) {
     case 'RUNNING': return 'primary'
@@ -798,6 +1205,23 @@ onBeforeUnmount(() => {
   }
 }
 
+.granularity-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #f0fdf4;
+  color: #166534;
+  font-size: 13px;
+}
+
+.level-tag {
+  margin-left: 8px;
+}
+
 .metrics-grid {
   margin-bottom: 16px;
 }
@@ -927,7 +1351,31 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 12px;
-  .case-filters { display: flex; gap: 12px; }
+  .case-filters { display: flex; align-items: center; gap: 12px; }
+  .switch-hint { display: inline-flex; }
+}
+.case-table-note {
+  margin: -4px 0 12px;
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.7;
+}
+.inline-tag {
+  display: inline-block;
+  margin: 0 2px;
+  padding: 0 6px;
+  border: 1px solid #86efac;
+  border-radius: 4px;
+  color: #16a34a;
+  background: #f0fdf4;
+  font-size: 11px;
+  line-height: 18px;
+
+  &.inline-tag--strong {
+    background: #16a34a;
+    border-color: #16a34a;
+    color: #fff;
+  }
 }
 .section-title {
   font-size: 16px;
@@ -971,6 +1419,10 @@ onBeforeUnmount(() => {
 }
 .muted-text { color: #94a3b8; font-size: 13px; }
 .error-text { color: #dc2626; font-size: 13px; }
+.th-hint {
+  border-bottom: 1px dashed #cbd5e1;
+  cursor: help;
+}
 .rank-badge {
   display: inline-block;
   padding: 2px 10px;
@@ -992,6 +1444,26 @@ onBeforeUnmount(() => {
     color: #64748b;
   }
 
+  .recall-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    padding: 8px 10px;
+    background: #fff;
+    border: 1px dashed #e2e8f0;
+    border-radius: 6px;
+  }
+  .recall-legend .legend-title {
+    font-weight: 600;
+    color: #475569;
+  }
+  .recall-legend .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .expand-loading {
     display: flex;
     align-items: center;
@@ -999,7 +1471,44 @@ onBeforeUnmount(() => {
     color: #64748b;
     font-size: 13px;
   }
-  .expand-inner h4 {
+  .stage-share {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-share-bar {
+  flex: 1;
+}
+
+.stage-share-text {
+  width: 48px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--el-text-color-regular);
+}
+
+.case-stage-latency {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0 10px;
+  font-size: 12px;
+}
+
+.case-stage-title {
+  color: var(--el-text-color-secondary);
+}
+
+.case-stage-item {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+}
+
+.expand-inner h4 {
     margin: 0 0 10px;
     font-size: 13px;
     color: #475569;
@@ -1097,20 +1606,127 @@ onBeforeUnmount(() => {
     font-family: ui-monospace, Menlo, monospace;
   }
   .recall-content {
+    margin-top: 6px;
+    padding-top: 8px;
+    border-top: 1px solid #f1f5f9;
     font-size: 13px;
     color: #334155;
-    line-height: 1.5;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
     cursor: pointer;
 
     &.is-clamped {
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
+      max-height: 4.95em;
       overflow: hidden;
+    }
+
+    :deep(p) {
+      margin: 0 0 8px;
+
+      &:last-child {
+        margin-bottom: 0;
+      }
+    }
+
+    :deep(h1),
+    :deep(h2),
+    :deep(h3),
+    :deep(h4),
+    :deep(h5),
+    :deep(h6) {
+      margin: 12px 0 6px;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.5;
+      color: #1e293b;
+
+      &:first-child {
+        margin-top: 0;
+      }
+    }
+
+    :deep(ul) {
+      list-style: disc;
+    }
+
+    :deep(ol) {
+      list-style: decimal;
+    }
+
+    :deep(ul),
+    :deep(ol) {
+      margin: 6px 0;
+      padding-left: 22px;
+    }
+
+    :deep(li) {
+      margin: 3px 0;
+    }
+
+    :deep(code) {
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      color: #334155;
+      font-family: 'Fira Code', 'Consolas', monospace;
+      font-size: 12px;
+    }
+
+    :deep(pre) {
+      margin: 8px 0;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: #1e293b;
+      overflow-x: auto;
+
+      code {
+        padding: 0;
+        background: transparent;
+        color: #e2e8f0;
+        white-space: pre;
+      }
+    }
+
+    :deep(blockquote) {
+      margin: 8px 0;
+      padding: 5px 10px;
+      border-left: 3px solid #c7d2fe;
+      background: #f8fafc;
+      color: #64748b;
+    }
+
+    :deep(a) {
+      color: #4f46e5;
+      text-decoration: none;
+    }
+
+    :deep(table) {
+      width: 100%;
+      margin: 8px 0;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    :deep(th),
+    :deep(td) {
+      padding: 5px 7px;
+      border: 1px solid #e2e8f0;
+      text-align: left;
+    }
+
+    :deep(th) {
+      background: #f8fafc;
+      font-weight: 600;
+    }
+
+    :deep(hr) {
+      margin: 10px 0;
+      border: none;
+      border-top: 1px solid #e2e8f0;
     }
   }
   .recall-toggle {
-    margin-top: 2px;
+    margin-top: 6px;
     padding: 0;
     border: none;
     background: transparent;
@@ -1128,6 +1744,7 @@ onBeforeUnmount(() => {
     color: #475569;
     border-left: 1px solid #e2e8f0;
     &.is-hit { color: #16a34a; }
+    &.is-content-hit { color: #d97706; }
   }
 }
 </style>

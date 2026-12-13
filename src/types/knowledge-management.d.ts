@@ -38,9 +38,7 @@ export interface KnowledgeDocumentPageResult {
 
 export interface ChunkMetadata {
   content_type?: string
-  parent_text?: string
-  parent_start?: string
-  parent_end?: string
+  parent_index?: string
   [key: string]: string | undefined
 }
 

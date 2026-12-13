@@ -27,6 +27,7 @@ export interface EvalCaseVO {
   id: number
   query: string
   relevantDocumentIds: number[]
+  relevantChunkIds: number[]
   relevantDocuments: Array<{ id: number; name: string }>
   tags: string[]
   sortOrder: number
@@ -48,8 +49,29 @@ export interface EvalDatasetQuery {
 export interface EvalCaseRequest {
   query?: string
   relevantDocumentIds?: number[]
+  /** 证据切片；为空表示按文档级口径评测 */
+  relevantChunkIds?: number[]
   tags?: string[]
   sortOrder?: number
+}
+
+/** Case 自动生成任务（后台异步执行，前端轮询进度） */
+export interface EvalGenerateTaskVO {
+  id: number
+  datasetId: number
+  state: EvalRunState
+  /** 取样后待处理的片段总数 */
+  totalChunks: number
+  processedChunks: number
+  generatedCount: number
+  skippedChunks: number
+  totalDocs: number
+  skippedDocs: number
+  chunksPerDoc: number
+  questionsPerChunk: number
+  errorMessage: string | null
+  createdAt: string | null
+  finishedAt: string | null
 }
 
 /** Run 创建请求体（enableRewrite 已由前端展开为布尔值） */
@@ -59,6 +81,7 @@ export interface EvalRunCreateRequest {
   strategy: 'hybrid' | 'vector' | 'bm25'
   topK: number
   threshold?: number
+  bm25Threshold?: number
   rrfK?: number
   enableRerank: boolean
   rerankStage?: 'fuse_rerank' | 'rerank_fuse'
@@ -76,6 +99,7 @@ export interface EvalRunConfig {
   strategy: 'hybrid' | 'vector' | 'bm25'
   topK: number
   threshold?: number
+  bm25Threshold?: number
   rrfK?: number
   enableRerank: boolean
   rerankStage?: string
@@ -95,9 +119,27 @@ export interface EvalMetricsSummary {
   precision: Record<string, number>
   mrr: number
   ndcg: Record<string, number>
+  /** 切片级指标，仅统计有证据切片标注的 Case */
+  chunkHitRate?: Record<string, number> | null
+  chunkRecall?: Record<string, number> | null
+  chunkPrecision?: Record<string, number> | null
+  chunkMrr?: number | null
+  chunkNdcg?: Record<string, number> | null
+  /** 内容级口径（多标签 + 子串匹配），允许命中重叠副本 */
+  contentHitRate?: Record<string, number> | null
+  contentRecall?: Record<string, number> | null
+  contentPrecision?: Record<string, number> | null
+  contentMrr?: number | null
+  contentNdcg?: Record<string, number> | null
+  chunkAnnotatedCount?: number
+  documentLevelCount?: number
   avgMs: number
   p50Ms: number
   p95Ms: number
+  /** 分阶段耗时：key 为 rewrite / vector / bm25 / rerank，未启用的阶段不出现 */
+  stageAvgMs?: Record<string, number> | null
+  stageP50Ms?: Record<string, number> | null
+  stageP95Ms?: Record<string, number> | null
   rewriteAppliedRate: number
   /** 实际发生有效改写的成功 Case 占比；旧版本运行为 null */
   rewriteEffectiveRate: number | null
@@ -123,8 +165,18 @@ export interface EvalRunVO {
   progress: number
   totalCases: number
   hitRateAt5: number | null
+  /** hitRateAt5 的指标口径：内容级优先，缺失时回退切片级 / 文档级 */
+  hitRateLevel?: 'CONTENT' | 'CHUNK' | 'DOCUMENT' | null
   avgMs: number | null
   totalMs: number | null
+  isRelease?: boolean
+  versionLabel?: string | null
+  /** 该运行作为基线时的基线信息 */
+  baselineId?: number | null
+  baselineName?: string | null
+  isDefaultBaseline?: boolean | null
+  /** 当前运行 Hit Rate@5 与默认基线运行的差值 */
+  deltaHitRateAt5?: number | null
   createdBy: string | null
   startedAt: string | null
   finishedAt: string | null
@@ -158,6 +210,9 @@ export interface EvalRunDetailVO {
   configSnapshot: EvalRunConfig
   paramSnapshot: Record<string, string>
   metricsSummary: EvalMetricsSummary | null
+  isRelease?: boolean
+  versionLabel?: string | null
+  configHash?: string | null
   createdBy?: string | null
   startedAt: string | null
   finishedAt: string | null
@@ -172,13 +227,33 @@ export interface EvalRunCaseVO {
   query: string
   tags: string[]
   relevantDocumentIds: number[]
+  relevantChunkIds?: number[]
+  hitLevel?: 'DOCUMENT' | 'CHUNK'
   hit: boolean
   firstHitRank: number | null
   hitAtK: Record<string, boolean>
   recallAt5: number | null
   ndcgAt10: number | null
   mrr: number | null
+  chunkHit?: boolean | null
+  chunkFirstHitRank?: number | null
+  chunkHitAtK?: Record<string, boolean> | null
+  chunkRecallAt5?: number | null
+  chunkNdcgAt10?: number | null
+  chunkMrr?: number | null
+  /** 内容级口径：允许命中重叠副本，旧运行为 null */
+  contentHit?: boolean | null
+  contentFirstHitRank?: number | null
+  contentHitAtK?: Record<string, boolean> | null
+  contentRecallAt5?: number | null
+  contentNdcgAt10?: number | null
+  contentMrr?: number | null
   totalMs: number | null
+  /** 分阶段耗时：改写 / 向量召回 / 关键词召回 / 重排，未启用为 null */
+  rewriteMs?: number | null
+  vectorMs?: number | null
+  bm25Ms?: number | null
+  rerankMs?: number | null
   rewritePath: string | null
   rewrittenQuery: string | null
   errorMessage: string | null
@@ -198,6 +273,179 @@ export interface EvalRunCaseQuery {
   onlyMissed?: boolean
   onlyFailed?: boolean
   tag?: string
+}
+
+/** 评测基线 */
+export interface EvalBaselineVO {
+  id: number
+  datasetId: number
+  datasetName: string | null
+  runId: number
+  runName: string | null
+  versionLabel: string | null
+  name: string
+  remark: string | null
+  tags: string[]
+  source: 'MANUAL' | 'AUTO_RELEASE'
+  status: 'ACTIVE' | 'ARCHIVED'
+  isDefault: boolean
+  createdBy: string | null
+  createdAt: string
+  hitRateAt5: number | null
+  mrr: number | null
+  ndcgAt10: number | null
+  avgMs: number | null
+}
+
+/** 创建 / 修改基线请求体 */
+export interface EvalBaselineRequest {
+  name?: string
+  remark?: string
+  tags?: string[]
+  isDefault?: boolean
+}
+
+/** 单指标对比差异 */
+export interface EvalMetricDiffVO {
+  key: string
+  label: string
+  current: number | null
+  baseline: number | null
+  diff: number | null
+  changeRate: number | null
+  direction: 'UP' | 'DOWN' | 'FLAT' | 'UNKNOWN'
+  betterWhen: 'HIGHER' | 'LOWER' | 'NEUTRAL'
+  unit: 'RATIO' | 'MS'
+  /** 该行取值所用口径 */
+  level: 'DOCUMENT' | 'CHUNK'
+  anomaly: boolean
+}
+
+/** 优化优先级建议 */
+export interface EvalPriorityVO {
+  priority: 'P0' | 'P1' | 'P2'
+  metric: string
+  label: string
+  reason: string
+  action: string
+}
+
+/** Case 级差异 */
+export interface EvalCaseDiffVO {
+  improved: number
+  regressed: number
+  unchanged: number
+  added: number
+  missing: number
+  regressedCases: Array<{
+    caseId: number
+    query: string
+    baselineRank: number | null
+    currentRank: number | null
+  }>
+}
+
+/** 对比报告 */
+export interface EvalComparisonVO {
+  currentRunId: number
+  baselineId: number | null
+  baselineRunId: number | null
+  baselineName: string | null
+  comparable: boolean
+  reason: string | null
+  verdict: 'IMPROVED' | 'STABLE' | 'DEGRADED' | 'UNKNOWN'
+  verdictText: string
+  score: number
+  hasCriticalRegression: boolean
+  sampleSize: number | null
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW' | null
+  /** 本次对比实际采用的口径 */
+  metricLevel: 'DOCUMENT' | 'CHUNK' | 'CONTENT' | null
+  /** 对照口径：内容级对比时为切片级，切片级对比时为文档级 */
+  diagnosticLevel?: 'DOCUMENT' | 'CHUNK' | null
+  /** 当前运行的切片标注覆盖率，0~1 */
+  chunkCoverage: number | null
+  chunkAnnotatedCount: number | null
+  documentLevelCount: number | null
+  warnings: string[]
+  metrics: EvalMetricDiffVO[]
+  /** 文档级对照指标，仅用于诊断归因 */
+  documentMetrics: EvalMetricDiffVO[]
+  /** 阶段耗时对比：改写 / 向量召回 / 关键词召回 / 重排 */
+  stageMetrics?: EvalMetricDiffVO[]
+  priorities: EvalPriorityVO[]
+  caseDiff: EvalCaseDiffVO | null
+}
+
+/** 消融报告中的单指标取值与基线差值 */
+export interface EvalAblationMetricValue {
+  current: number | null
+  baseline: number | null
+  delta: number | null
+  unit: 'RATIO' | 'MS'
+  noisy: boolean
+}
+
+export interface EvalAblationCaseChange {
+  caseId: number
+  query: string
+  baselineRank: number | null
+  currentRank: number | null
+}
+
+export interface EvalAblationCaseDiff {
+  metricLevel: 'DOCUMENT' | 'CHUNK' | 'CONTENT'
+  improved: number
+  regressed: number
+  unchanged: number
+  added: number
+  missing: number
+  improvedCases: EvalAblationCaseChange[]
+  regressedCases: EvalAblationCaseChange[]
+}
+
+export interface EvalAblationRunVO {
+  runId: number
+  name: string
+  createdAt: string
+  configSnapshot: EvalRunConfig
+  rerankModel: string | null
+  sampleSize: number
+  metrics: Record<string, EvalAblationMetricValue>
+  caseDiff: EvalAblationCaseDiff | null
+}
+
+export interface EvalAblationConfigChange {
+  key: string
+  label: string
+  fromValue: string
+  toValue: string
+}
+
+export interface EvalAblationTransitionVO {
+  fromRunId: number
+  toRunId: number
+  fromRunName: string
+  toRunName: string
+  metricLevel: 'DOCUMENT' | 'CHUNK' | 'CONTENT'
+  description: string
+  clean: boolean
+  attribution: string
+  configChanges: EvalAblationConfigChange[]
+  metricDeltas: Record<string, number | null>
+}
+
+/** 多 Run 消融对比报告 */
+export interface EvalAblationVO {
+  datasetId: number
+  datasetName: string | null
+  baselineRunId: number
+  sampleSize: number
+  minSampleSize: number
+  noiseThreshold: number
+  warnings: string[]
+  runs: EvalAblationRunVO[]
+  transitions: EvalAblationTransitionVO[]
 }
 
 /** 分页结果 */

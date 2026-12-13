@@ -110,7 +110,7 @@
           <div class="param-row">
             <span class="param-name">
               Top-K
-              <el-tooltip content="召回返回的片段数量，值越大召回越多，但也可能引入更多噪声" placement="top">
+              <el-tooltip content="每路原始候选数量上限；阈值过滤后实际返回数量可能更少" placement="top">
                 <el-icon class="param-tip"><QuestionFilled /></el-icon>
               </el-tooltip>
             </span>
@@ -124,23 +124,44 @@
               class="param-number"
             />
           </div>
-          <div class="param-row">
-            <span class="param-name">
-              相似度阈值
-              <el-tooltip content="低于该相似度分数的片段将被过滤，用于平衡召回与精确率" placement="top">
-                <el-icon class="param-tip"><QuestionFilled /></el-icon>
-              </el-tooltip>
-            </span>
-            <span class="param-value">{{ threshold.toFixed(2) }}</span>
-          </div>
-          <el-slider
-            v-model="threshold"
-            :min="0"
-            :max="1"
-            :step="0.01"
-            :format-tooltip="(val: number) => val.toFixed(2)"
-            class="threshold-slider"
-          />
+          <template v-if="strategy !== 'bm25'">
+            <div class="param-row">
+              <span class="param-name">
+                向量相似度阈值
+                <el-tooltip content="仅过滤向量路的余弦相似度，不影响 BM25 候选" placement="top">
+                  <el-icon class="param-tip"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
+              <span class="param-value">{{ threshold.toFixed(2) }}</span>
+            </div>
+            <el-slider
+              v-model="threshold"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              :format-tooltip="(val: number) => val.toFixed(2)"
+              class="threshold-slider"
+            />
+          </template>
+          <template v-if="strategy !== 'vector'">
+            <div class="param-row">
+              <span class="param-name">
+                BM25 相对分数阈值
+                <el-tooltip content="按本次最高 BM25 原始分归一化后过滤；0 表示不过滤，与生产混合检索默认行为一致" placement="top">
+                  <el-icon class="param-tip"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
+              <span class="param-value">{{ bm25Threshold.toFixed(2) }}</span>
+            </div>
+            <el-slider
+              v-model="bm25Threshold"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              :format-tooltip="(val: number) => val.toFixed(2)"
+              class="threshold-slider"
+            />
+          </template>
 
           <div v-if="strategy === 'hybrid'" class="fusion-settings">
             <div class="fusion-settings-title">融合算法设置</div>
@@ -345,6 +366,14 @@
         >
           {{ rewriteActive ? `已改写 · ${rewritePathLabel}` : '未改写' }}
         </el-tag>
+        <el-tag
+          v-if="strategy !== 'vector' && rawBm25Count != null && bm25FilteredCount != null"
+          size="small"
+          type="info"
+          effect="plain"
+        >
+          BM25 原始候选 {{ rawBm25Count }} / 阈值后 {{ bm25FilteredCount }}
+        </el-tag>
         <span class="result-count">共 {{ currentResults.length }} 条</span>
       </div>
 
@@ -432,19 +461,33 @@
                   </div>
                   <span class="result-item-score">{{ activeScoreMeta.label }} {{ formatScore(item) }}</span>
                 </div>
-                <div class="result-item-content">
-                  <template v-for="(seg, i) in splitHighlight(item.content)" :key="i">
-                    <mark v-if="seg.match" class="highlight">{{ seg.text }}</mark>
-                    <template v-else>{{ seg.text }}</template>
-                  </template>
-                </div>
+                <div
+                  class="result-item-content"
+                  :class="{
+                    'can-expand': shouldShowExpand(item),
+                    'is-expanded': expandedChunkIds.has(item.chunkId)
+                  }"
+                  v-html="renderContent(item.content)"
+                ></div>
                 <div class="result-item-source">
                   <el-icon :size="14"><Document /></el-icon>
                   <span class="source-label">来源</span>
                   <span class="source-value" :title="`${item.kbName} / ${item.source}`">
                     {{ item.kbName }} / {{ item.source }}
                   </span>
-                  <a class="edit-link" @click.prevent="goEdit(item)">前往编辑 &gt;</a>
+                  <div class="source-actions">
+                    <el-button
+                      v-if="shouldShowExpand(item)"
+                      text
+                      size="small"
+                      type="primary"
+                      class="expand-btn"
+                      @click="toggleExpand(item.chunkId)"
+                    >
+                      {{ expandedChunkIds.has(item.chunkId) ? '收起' : '展开全文' }}
+                    </el-button>
+                    <a class="edit-link" @click.prevent="goEdit(item)">前往编辑 &gt;</a>
+                  </div>
                 </div>
                 <div v-if="showScoreBar" class="result-item-bar-wrap">
                   <div class="result-item-bar">
@@ -480,6 +523,7 @@ import type {
 } from '@/types/recall-test'
 import type { KnowledgeBaseItem } from '@/types/knowledge-base'
 import type { KnowledgeDocument } from '@/types/knowledge-management'
+import { renderMarkdown } from '@/utils/markdown'
 
 const query = ref('')
 const searchedQuery = ref('')
@@ -488,6 +532,7 @@ const selectedDocs = ref<number[]>([])
 const strategy = ref<RetrievalStrategy>('hybrid')
 const topK = ref(5)
 const threshold = ref(0.3)
+const bm25Threshold = ref(0)
 const rrfKMode = ref('60')
 const rrfKCustom = ref(60)
 const enableRerank = ref(false)
@@ -511,6 +556,8 @@ const activeTab = ref('final')
 const elapsed = ref('--')
 const vectorMs = ref<number | null>(null)
 const bm25Ms = ref<number | null>(null)
+const rawBm25Count = ref<number | null>(null)
+const bm25FilteredCount = ref<number | null>(null)
 const rerankMs = ref<number | null>(null)
 const scoreType = ref<RecallScoreType>('rrf')
 const rerankApplied = ref(false)
@@ -768,6 +815,49 @@ const splitHighlight = (content: string) => {
   return segments
 }
 
+const CONTENT_PREVIEW_LENGTH = 240
+const expandedChunkIds = ref<Set<number>>(new Set())
+
+const shouldShowExpand = (item: RecallResultItem) =>
+  item.content.length > CONTENT_PREVIEW_LENGTH || (item.content.match(/\n/g)?.length ?? 0) >= 6
+
+const toggleExpand = (chunkId: number) => {
+  const next = new Set(expandedChunkIds.value)
+  if (next.has(chunkId)) next.delete(chunkId)
+  else next.add(chunkId)
+  expandedChunkIds.value = next
+}
+
+/** 先渲染并消毒 Markdown，再仅对文本节点添加高亮，避免关键词命中语法标记后破坏结构 */
+const renderContent = (content: string) => {
+  const container = document.createElement('div')
+  container.innerHTML = renderMarkdown(content)
+
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+  const textNodes: Text[] = []
+  while (walker.nextNode()) textNodes.push(walker.currentNode as Text)
+
+  for (const node of textNodes) {
+    const segments = splitHighlight(node.textContent ?? '')
+    if (!segments.some((segment) => segment.match)) continue
+
+    const fragment = document.createDocumentFragment()
+    for (const segment of segments) {
+      if (segment.match) {
+        const mark = document.createElement('mark')
+        mark.className = 'highlight'
+        mark.textContent = segment.text
+        fragment.appendChild(mark)
+      } else {
+        fragment.appendChild(document.createTextNode(segment.text))
+      }
+    }
+    node.replaceWith(fragment)
+  }
+
+  return container.innerHTML
+}
+
 const scoreMetaMap: Record<RecallScoreType, { label: string }> = {
   cosine: { label: '相似度' },
   bm25_normalized: { label: 'BM25 归一化' },
@@ -814,6 +904,7 @@ const handleStart = async () => {
       strategy: strategy.value,
       topK: topK.value,
       threshold: threshold.value,
+      bm25Threshold: bm25Threshold.value,
       rrfK: rrfK.value,
       enableRerank: enableRerank.value,
       rerankThreshold: rerankThreshold.value,
@@ -838,6 +929,7 @@ const handleStart = async () => {
       bm25: data.results.bm25 ?? [],
       rerank: data.results.rerank ?? []
     }
+    expandedChunkIds.value = new Set()
     scoreType.value = data.scoreType
     rerankApplied.value = data.rerankApplied
     originalQuery.value = data.query || query.value
@@ -853,6 +945,8 @@ const handleStart = async () => {
     elapsed.value = `${data.totalMs}ms`
     vectorMs.value = data.vectorMs
     bm25Ms.value = data.bm25Ms
+    rawBm25Count.value = data.rawBm25Count
+    bm25FilteredCount.value = data.bm25FilteredCount
     rerankMs.value = data.rerankMs
     bm25Tokens.value = data.tokens ?? []
   } catch {
@@ -872,6 +966,7 @@ const goEdit = (item: RecallResultItem) => {
 const resetParams = () => {
   topK.value = 5
   threshold.value = 0.3
+  bm25Threshold.value = 0
   rrfKMode.value = '60'
   rrfKCustom.value = 60
   enableRerank.value = false
@@ -892,6 +987,7 @@ const loadEffectiveParams = async () => {
 
     topK.value = Number(get('retrieval.topK', '5'))
     threshold.value = Number(get('retrieval.vectorMinScore', '0.3'))
+    bm25Threshold.value = Number(get('retrieval.bm25MinScore', '0'))
 
     const rrfKValue = Number(get('retrieval.rrfK', '60'))
     const preset = rrfKOptions.find((o) => o.value !== 'custom' && Number(o.value) === rrfKValue)
@@ -1429,33 +1525,160 @@ const loadEffectiveParams = async () => {
       color: #475569;
     }
 
-    .edit-link {
+    .source-actions {
       flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 12px;
       margin-left: auto;
-      font-size: 12px;
-      color: #6366f1;
-      cursor: pointer;
-      text-decoration: none;
-      white-space: nowrap;
 
-      &:hover {
-        color: #4f46e5;
+      .expand-btn {
+        margin: 0;
+        padding: 0;
+        font-size: 12px;
+      }
+
+      .edit-link {
+        font-size: 12px;
+        color: #6366f1;
+        cursor: pointer;
+        text-decoration: none;
+        white-space: nowrap;
+
+        &:hover {
+          color: #4f46e5;
+        }
       }
     }
   }
 
   .result-item-content {
     font-size: 13px;
-    line-height: 1.7;
+    line-height: 1.75;
     color: #475569;
-    word-break: break-word;
+    overflow-wrap: anywhere;
 
-    .highlight {
+    &.can-expand:not(.is-expanded) {
+      max-height: 12.25em;
+      overflow: hidden;
+    }
+
+    :deep(p) {
+      margin: 0 0 10px;
+
+      &:last-child {
+        margin-bottom: 0;
+      }
+    }
+
+    :deep(h1),
+    :deep(h2),
+    :deep(h3),
+    :deep(h4),
+    :deep(h5),
+    :deep(h6) {
+      margin: 14px 0 8px;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.5;
+      color: #1e293b;
+
+      &:first-child {
+        margin-top: 0;
+      }
+    }
+
+    :deep(ul) {
+      list-style: disc;
+    }
+
+    :deep(ol) {
+      list-style: decimal;
+    }
+
+    :deep(ul),
+    :deep(ol) {
+      margin: 8px 0;
+      padding-left: 22px;
+    }
+
+    :deep(li) {
+      margin: 4px 0;
+    }
+
+    :deep(code) {
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      color: #334155;
+      font-family: 'Fira Code', 'Consolas', monospace;
+      font-size: 12px;
+    }
+
+    :deep(pre) {
+      margin: 10px 0;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: #1e293b;
+      overflow-x: auto;
+
+      code {
+        padding: 0;
+        background: transparent;
+        color: #e2e8f0;
+        white-space: pre;
+      }
+    }
+
+    :deep(blockquote) {
+      margin: 10px 0;
+      padding: 6px 12px;
+      border-left: 3px solid #c7d2fe;
+      background: #f8fafc;
+      color: #64748b;
+    }
+
+    :deep(a) {
+      color: #4f46e5;
+      text-decoration: none;
+    }
+
+    :deep(table) {
+      width: 100%;
+      margin: 10px 0;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    :deep(th),
+    :deep(td) {
+      padding: 6px 8px;
+      border: 1px solid #e2e8f0;
+      text-align: left;
+    }
+
+    :deep(th) {
+      background: #f8fafc;
+      font-weight: 600;
+    }
+
+    :deep(hr) {
+      margin: 12px 0;
+      border: none;
+      border-top: 1px solid #e2e8f0;
+    }
+
+    :deep(.highlight) {
       background: #e0e7ff;
       color: #3730a3;
       padding: 1px 3px;
       border-radius: 4px;
       font-weight: 500;
+    }
+
+    :deep(pre .highlight) {
+      background: rgba(129, 140, 248, 0.28);
+      color: #eef2ff;
     }
   }
 

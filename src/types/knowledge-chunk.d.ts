@@ -1,8 +1,7 @@
 export interface SavedChunkMetadata {
   content_type?: string
-  parent_text?: string
-  parent_start?: string
-  parent_end?: string
+  parent_index?: string
+  parent_chunk_id?: string
   [key: string]: string | undefined
 }
 
@@ -40,9 +39,6 @@ export interface EditChunkRequest {
   text?: string | null
   contextPrefix?: string | null
   contentType?: string | null
-  parentText?: string | null
-  parentStart?: number | null
-  parentEnd?: number | null
 }
 
 export interface MergeChunksRequest {

@@ -2,7 +2,7 @@
   <el-dialog
     v-model="visible"
     title="编辑片段"
-    width="720px"
+    width="960px"
     top="6vh"
     :close-on-click-modal="false"
     destroy-on-close
@@ -10,13 +10,39 @@
   >
     <el-form label-width="110px" class="chunk-edit-form">
       <el-form-item label="切片文本">
-        <el-input
-          v-model="form.text"
-          type="textarea"
-          :rows="8"
-          resize="vertical"
-          placeholder="请输入片段文本"
-        />
+        <div class="chunk-text-block">
+          <div class="chunk-text-toolbar">
+            <el-button-group size="small">
+              <el-button
+                :type="viewMode === 'code' ? 'primary' : 'default'"
+                @click="viewMode = 'code'"
+              >
+                代码
+              </el-button>
+              <el-button
+                :type="viewMode === 'preview' ? 'primary' : 'default'"
+                @click="viewMode = 'preview'"
+              >
+                预览
+              </el-button>
+            </el-button-group>
+          </div>
+
+          <el-input
+            v-if="viewMode === 'code'"
+            v-model="form.text"
+            class="chunk-text-edit"
+            type="textarea"
+            :rows="16"
+            resize="vertical"
+            placeholder="请输入片段文本"
+          />
+
+          <div v-else class="chunk-md chunk-text-preview">
+            <div v-if="renderedText" v-html="renderedText" />
+            <span v-else class="chunk-text-empty">暂无内容</span>
+          </div>
+        </div>
       </el-form-item>
 
       <el-form-item label="上下文路径">
@@ -30,37 +56,6 @@
           <el-option label="表格" value="table" />
         </el-select>
       </el-form-item>
-
-      <el-form-item label="父级段落全文">
-        <el-input
-          v-model="form.parentText"
-          type="textarea"
-          :rows="4"
-          resize="vertical"
-          placeholder="父级段落全文（可选）"
-        />
-      </el-form-item>
-
-      <div class="parent-range">
-        <el-form-item label="父级起始索引">
-          <el-input-number
-            v-model="form.parentStart"
-            :min="0"
-            :max="999999"
-            :controls="false"
-            placeholder="起始 chunk 索引"
-          />
-        </el-form-item>
-        <el-form-item label="父级结束索引">
-          <el-input-number
-            v-model="form.parentEnd"
-            :min="0"
-            :max="999999"
-            :controls="false"
-            placeholder="结束 chunk 索引"
-          />
-        </el-form-item>
-      </div>
     </el-form>
 
     <template #footer>
@@ -73,9 +68,10 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { chunkApi } from '@/api/knowledge-chunk'
+import { renderMarkdown } from '@/utils/markdown'
 import type { EditChunkRequest, SavedChunkItem } from '@/types/knowledge-chunk'
 
 const visible = defineModel<boolean>({ required: true })
@@ -92,49 +88,37 @@ interface ChunkEditForm {
   text: string
   contextPrefix: string
   contentType: string
-  parentText: string
-  parentStart: number | undefined
-  parentEnd: number | undefined
 }
 
 const saving = ref(false)
+/** 文本区域展示方式：代码模式可编辑，预览模式按 Markdown 渲染 */
+const viewMode = ref<'code' | 'preview'>('code')
+
+const renderedText = computed(() => renderMarkdown(form.text ?? ''))
 
 const original: ChunkEditForm = {
   text: '',
   contextPrefix: '',
-  contentType: '',
-  parentText: '',
-  parentStart: undefined,
-  parentEnd: undefined
+  contentType: ''
 }
 
 const form = reactive<ChunkEditForm>({
   text: '',
   contextPrefix: '',
-  contentType: '',
-  parentText: '',
-  parentStart: undefined,
-  parentEnd: undefined
+  contentType: ''
 })
-
-const parseIndex = (value: string | undefined): number | undefined => {
-  if (value == null || value === '') return undefined
-  const num = Number(value)
-  return Number.isNaN(num) ? undefined : num
-}
 
 const initForm = () => {
   const metadata = props.chunk?.metadata || {}
   const base: ChunkEditForm = {
     text: props.chunk?.text ?? '',
     contextPrefix: props.chunk?.contextPrefix ?? '',
-    contentType: metadata.content_type ?? '',
-    parentText: metadata.parent_text ?? '',
-    parentStart: parseIndex(metadata.parent_start),
-    parentEnd: parseIndex(metadata.parent_end)
+    contentType: metadata.content_type ?? ''
   }
   Object.assign(original, base)
   Object.assign(form, base)
+  // 每次打开弹窗默认回到可编辑的代码模式
+  viewMode.value = 'code'
 }
 
 const buildPayload = (): EditChunkRequest => {
@@ -142,9 +126,6 @@ const buildPayload = (): EditChunkRequest => {
   if (form.text !== original.text) payload.text = form.text
   if (form.contextPrefix !== original.contextPrefix) payload.contextPrefix = form.contextPrefix
   if (form.contentType !== original.contentType) payload.contentType = form.contentType || null
-  if (form.parentText !== original.parentText) payload.parentText = form.parentText
-  if (form.parentStart !== original.parentStart) payload.parentStart = form.parentStart ?? null
-  if (form.parentEnd !== original.parentEnd) payload.parentEnd = form.parentEnd ?? null
   return payload
 }
 
@@ -178,18 +159,92 @@ const handleSave = async () => {
 
 <style scoped lang="scss">
 .chunk-edit-form {
-  max-height: 60vh;
+  max-height: 72vh;
   overflow-y: auto;
   padding-right: 8px;
 }
 
-.parent-range {
+.chunk-text-block {
   display: flex;
-  gap: 16px;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
 
-  .el-form-item {
-    flex: 1;
+.chunk-text-toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.chunk-text-edit :deep(.el-textarea__inner) {
+  min-height: 320px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.chunk-text-preview {
+  min-height: 320px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 8px 12px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #fafbfc;
+}
+
+.chunk-text-empty {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+/* 预览内容由 v-html 生成，无 scoped 属性，需用 :deep 命中子元素 */
+.chunk-md {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #334155;
+  word-break: break-word;
+
+  :deep(p) { margin: 0 0 6px; }
+  :deep(ul), :deep(ol) { margin: 2px 0 6px; padding-left: 20px; }
+  :deep(li) { margin: 2px 0; }
+  :deep(h1), :deep(h2), :deep(h3), :deep(h4), :deep(h5), :deep(h6) {
+    margin: 8px 0 6px;
+    font-size: 14px;
+    color: #1e293b;
   }
+  :deep(blockquote) {
+    margin: 6px 0;
+    padding: 4px 10px;
+    border-left: 3px solid #cbd5e1;
+    background: #f8fafc;
+    color: #64748b;
+  }
+  :deep(pre) {
+    margin: 6px 0;
+    padding: 8px 10px;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 4px;
+    overflow-x: auto;
+  }
+  :deep(pre code) {
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+  }
+  :deep(code) {
+    padding: 1px 4px;
+    background: #f1f5f9;
+    border-radius: 3px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+  }
+  :deep(table) { border-collapse: collapse; margin: 6px 0; }
+  :deep(th), :deep(td) { border: 1px solid #e2e8f0; padding: 3px 8px; }
+  :deep(a) { color: #2563eb; }
+  :deep(hr) { border: none; border-top: 1px solid #e2e8f0; margin: 8px 0; }
 }
 
 .dialog-footer {

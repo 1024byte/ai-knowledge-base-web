@@ -2,10 +2,15 @@ import axios from 'axios'
 import apiClient from './index'
 import { getToken } from '@/utils/auth'
 import type {
+  EvalAblationVO,
+  EvalBaselineRequest,
+  EvalBaselineVO,
   EvalCaseRequest,
+  EvalComparisonVO,
   EvalDatasetDetailVO,
   EvalDatasetQuery,
   EvalDatasetVO,
+  EvalGenerateTaskVO,
   EvalPageResult,
   EvalRunCaseDetailVO,
   EvalRunCaseQuery,
@@ -72,18 +77,19 @@ export const evalApi = {
   deleteCase: (datasetId: number, caseId: number): Promise<null> =>
     apiClient.delete(`${BASE}/datasets/${datasetId}/cases/${caseId}`),
 
+  /** 提交生成任务，立即返回 taskId；生成过程在后台执行，需轮询 getGenerateTask */
   generateCases: (datasetId: number, data: {
     documentIds?: number[]
     chunksPerDoc?: number
     questionsPerChunk?: number
-  }): Promise<{
-    generated: number
-    skippedDocs: number
-    skippedChunks: number
-    processedDocs: number
-    totalDocs: number
-  }> =>
+  }): Promise<{ taskId: number }> =>
     apiClient.post(`${BASE}/datasets/${datasetId}/cases/generate`, data),
+
+  getGenerateTask: (taskId: number): Promise<EvalGenerateTaskVO> =>
+    apiClient.get(`${BASE}/generate-tasks/${taskId}`),
+
+  cancelGenerateTask: (taskId: number): Promise<null> =>
+    apiClient.post(`${BASE}/generate-tasks/${taskId}/cancel`),
 
   importCases: (datasetId: number, file: File): Promise<{ imported: number; failed: number; message?: string }> => {
     const formData = new FormData()
@@ -119,5 +125,31 @@ export const evalApi = {
     apiClient.get(`${BASE}/runs/${id}/cases/${caseId}`),
 
   exportRun: (id: number, format: 'json' | 'csv') =>
-    download(`${BASE}/runs/${id}/export?format=${format}`, `evaluation-run-${id}.${format}`)
+    download(`${BASE}/runs/${id}/export?format=${format}`, `evaluation-run-${id}.${format}`),
+
+  // ---------- 基线 ----------
+  createBaseline: (runId: number, data: EvalBaselineRequest): Promise<EvalBaselineVO> =>
+    apiClient.post(`${BASE}/runs/${runId}/baseline`, data),
+
+  getBaselines: (datasetId: number, status?: 'ACTIVE' | 'ARCHIVED'): Promise<EvalBaselineVO[]> =>
+    apiClient.get(`${BASE}/datasets/${datasetId}/baselines`, { params: { status } }),
+
+  updateBaseline: (id: number, data: EvalBaselineRequest): Promise<EvalBaselineVO> =>
+    apiClient.put(`${BASE}/baselines/${id}`, data),
+
+  archiveBaseline: (id: number): Promise<null> =>
+    apiClient.post(`${BASE}/baselines/${id}/archive`),
+
+  restoreBaseline: (id: number): Promise<null> =>
+    apiClient.post(`${BASE}/baselines/${id}/restore`),
+
+  deleteBaseline: (id: number): Promise<null> =>
+    apiClient.delete(`${BASE}/baselines/${id}`),
+
+  // ---------- 对比 ----------
+  compareRun: (runId: number, baselineId?: number): Promise<EvalComparisonVO> =>
+    apiClient.get(`${BASE}/runs/${runId}/compare`, { params: { baselineId } }),
+
+  compareAblation: (runIds: number[], baselineRunId?: number): Promise<EvalAblationVO> =>
+    apiClient.post(`${BASE}/runs/ablation-compare`, { runIds, baselineRunId })
 }
