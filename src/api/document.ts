@@ -51,9 +51,5 @@ export const documentApi = {
 
   getDocumentStatus: (id: number): Promise<DocumentStatusInfo> => {
     return apiClient.get(`/documents/${id}/status`)
-  },
-
-  getSseUrl: (docId: number): string => {
-    return `${baseURL}/documents/sse?docId=${docId}`
   }
 }

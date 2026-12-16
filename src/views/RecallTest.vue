@@ -226,94 +226,154 @@
             </div>
 
             <template v-if="enableRerank">
-              <div class="rerank-settings-subtitle">候选池设置</div>
-              <div class="param-row">
-                <span class="param-name">
-                  候选池倍数
-                  <el-tooltip content="召回候选数 = Top-K × 倍数，再受候选池上限约束" placement="top">
-                    <el-icon class="param-tip"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
-                <el-input-number
-                  v-model="candidateMultiplier"
-                  :min="1"
-                  :max="10"
-                  :step="1"
-                  size="small"
-                  controls-position="right"
-                  class="param-number"
-                />
+              <!-- 漏斗可视化：实时展示 召回 → 精排 → 返回 各阶段条数，解释结果为何与 Top-K 不一致 -->
+              <div class="funnel-bar">
+                <div class="funnel-cell">
+                  <span class="funnel-cell-label">召回</span>
+                  <span class="funnel-cell-num">{{ funnel.retrieveTopK }}</span>
+                </div>
+                <span class="funnel-arrow">→</span>
+                <div class="funnel-cell">
+                  <span class="funnel-cell-label">候选池</span>
+                  <span class="funnel-cell-num" :class="{ 'is-clamp': funnel.clamped }">{{ funnel.sentToRerank }}</span>
+                </div>
+                <span class="funnel-arrow">→</span>
+                <div class="funnel-cell">
+                  <span class="funnel-cell-label">返回</span>
+                  <span class="funnel-cell-num">
+                    {{ funnel.topN }}<span v-if="hasSearched" class="funnel-cell-sub"> / {{ funnel.actualFinal }}</span>
+                  </span>
+                </div>
               </div>
-              <div class="param-row">
-                <span class="param-name">
-                  候选池上限
-                  <el-tooltip content="候选池最多保留的片段数，精排后再按最终返回数截取" placement="top">
-                    <el-icon class="param-tip"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
-                <el-input-number
-                  v-model="maxCandidates"
-                  :min="1"
-                  :max="500"
-                  :step="1"
-                  size="small"
-                  controls-position="right"
-                  class="param-number"
-                />
+              <div v-if="funnel.clamped" class="funnel-warn">
+                结果条数被「{{ gateLabel }} = {{ funnel.limitValue }}」限制：目标 {{ funnel.topN }} 条，实际 {{ funnel.actualFinal }} 条{{
+                  funnel.echo ? '（后端实际值）' : '（按当前输入估算）'
+                }}
               </div>
-              <div class="rerank-max-docs">
+              <div v-else class="funnel-hint">
+                结果条数 = 精排候选按阈值过滤后取最终返回数{{ funnel.echo ? '（后端实际值）' : '（按当前输入估算）' }}
+              </div>
+
+              <div class="funnel-group">
+                <div class="funnel-group-title">① 召回</div>
                 <div class="param-row">
                   <span class="param-name">
-                    精排候选上限
-                    <el-tooltip content="本次测试覆盖参数管理 rerank.maxDocs，不写库、不影响生产；留空使用参数管理值（默认 30）" placement="top">
+                    候选池倍数
+                    <el-tooltip content="召回候选数 = Top-K × 倍数，再受候选池上限约束" placement="top">
                       <el-icon class="param-tip"><QuestionFilled /></el-icon>
                     </el-tooltip>
                   </span>
                   <el-input-number
-                    v-model="rerankMaxDocs"
+                    v-model="candidateMultiplier"
                     :min="1"
+                    :max="10"
+                    :step="1"
+                    size="small"
+                    controls-position="right"
+                    class="param-number"
+                  />
+                </div>
+                <div class="param-row">
+                  <span class="param-name">
+                    候选池上限
+                    <el-tooltip content="候选池最多保留的片段数，作为精排候选的来源池" placement="top">
+                      <el-icon class="param-tip"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                  <el-input-number
+                    v-model="maxCandidates"
+                    :min="1"
+                    :max="500"
+                    :step="1"
+                    size="small"
+                    controls-position="right"
+                    class="param-number"
+                  />
+                </div>
+                <div class="param-hint">召回候选 = min(Top-K × 倍数, 上限) = {{ funnel.retrieveTopK }}</div>
+              </div>
+
+              <div class="funnel-group">
+                <div class="funnel-group-title">② 精排</div>
+                <div class="param-row">
+                  <span class="param-name">
+                    Rerank 候选池 (candidateCount)
+                    <el-tooltip content="实际送入 Rerank 模型的候选条数，按粗排顺序取前 N 条。须 ≥ 最终返回数，否则结果会被钳制。调大：召回更全但更慢；调小：更快但可能漏掉正确答案。本次测试仅覆盖、不写库、不影响生产；留空使用参数管理默认 10" placement="top">
+                      <el-icon class="param-tip"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                  <el-input-number
+                    v-model="candidateCount"
+                    :min="0"
                     :max="300"
                     :step="1"
                     :precision="0"
                     size="small"
                     controls-position="right"
-                    placeholder="默认 30"
+                    placeholder="留空=默认 10"
                     :value-on-clear="null"
                     class="param-number"
                   />
                 </div>
-                <div class="param-hint">实际精排数 = min(候选池, 该值)，上限 300</div>
+                <div class="rerank-max-docs">
+                  <div class="param-row">
+                    <span class="param-name">
+                      安全上限 (maxDocs)
+                      <el-tooltip content="运维级参数：单次精排最多处理多少条，用于控制 token 成本与内存，通常不用改。与 Rerank 候选池取较小值。本次测试仅覆盖参数管理 rerank.maxDocs，不写库、不影响生产；留空使用参数管理值（默认 15）" placement="top">
+                        <el-icon class="param-tip"><QuestionFilled /></el-icon>
+                      </el-tooltip>
+                    </span>
+                    <el-input-number
+                      v-model="rerankMaxDocs"
+                      :min="1"
+                      :max="300"
+                      :step="1"
+                      :precision="0"
+                      size="small"
+                      controls-position="right"
+                      placeholder="默认 15"
+                      :value-on-clear="null"
+                      class="param-number"
+                    />
+                  </div>
+                </div>
+                <div v-if="strategy === 'hybrid'" class="param-row">
+                  <span class="param-name">
+                    Rerank 阶段
+                    <el-tooltip content="融合后精排：先 RRF 融合再精排（默认）；精排后融合：两路各自精排后再 RRF（实验）" placement="top">
+                      <el-icon class="param-tip"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                  <el-select v-model="rerankStage" size="small" class="rrf-select">
+                    <el-option label="融合后精排" value="fuse_rerank" />
+                    <el-option label="精排后融合" value="rerank_fuse" />
+                  </el-select>
+                </div>
+                <div class="param-hint">送入精排 = min(召回候选 {{ funnel.retrieveTopK }}, 候选池, 安全上限) = {{ funnel.sentToRerank }}</div>
               </div>
-              <div class="param-row">
-                <span class="param-name">
-                  最终返回数
-                  <el-tooltip content="精排、阈值过滤后返回的片段数，留空时使用 Top-K" placement="top">
-                    <el-icon class="param-tip"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
-                <el-input-number
-                  v-model="topN"
-                  :min="1"
-                  :max="50"
-                  :step="1"
-                  size="small"
-                  controls-position="right"
-                  placeholder="同 Top-K"
-                  :value-on-clear="null"
-                  class="param-number"
-                />
-              </div>
-              <div v-if="strategy === 'hybrid'" class="param-row">
-                <span class="param-name">
-                  Rerank 阶段
-                  <el-tooltip content="融合后精排：先 RRF 融合再精排（默认）；精排后融合：两路各自精排后再 RRF（实验）" placement="top">
-                    <el-icon class="param-tip"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
-                <el-select v-model="rerankStage" size="small" class="rrf-select">
-                  <el-option label="融合后精排" value="fuse_rerank" />
-                  <el-option label="精排后融合" value="rerank_fuse" />
-                </el-select>
+
+              <div class="funnel-group">
+                <div class="funnel-group-title">③ 返回</div>
+                <div class="param-row">
+                  <span class="param-name">
+                    最终返回数 (topN)
+                    <el-tooltip content="精排、阈值过滤后返回的片段数，留空时使用 Top-K" placement="top">
+                      <el-icon class="param-tip"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                  <el-input-number
+                    v-model="topN"
+                    :min="1"
+                    :max="50"
+                    :step="1"
+                    size="small"
+                    controls-position="right"
+                    placeholder="同 Top-K"
+                    :value-on-clear="null"
+                    class="param-number"
+                  />
+                </div>
+                <div class="param-hint">最终结果 = 精排结果阈值过滤后取 topN（{{ funnel.topN }}）</div>
               </div>
             </template>
           </div>
@@ -374,7 +434,7 @@
         >
           BM25 原始候选 {{ rawBm25Count }} / 阈值后 {{ bm25FilteredCount }}
         </el-tag>
-        <span class="result-count">共 {{ currentResults.length }} 条</span>
+        <span class="result-count">{{ resultCountText }}</span>
       </div>
 
       <div v-if="hasSearched && rewriteActive" class="rewrite-bar">
@@ -435,6 +495,85 @@
                 :description="hasSearched ? '本次未召回任何结果' : '配置参数后点击「开始测试」查看召回结果'"
                 :image-size="120"
               />
+            </div>
+
+            <div v-else-if="activeTab === 'parent'" class="parent-view">
+              <div class="parent-view-hint">
+                按父块分组展示：上方为已召回片段，下方为同父块内未被召回的兄弟片段，可据此判断答案是否被切散。
+                <span v-if="parentViewUngrouped">另有 {{ parentViewUngrouped }} 条命中未归属父块。</span>
+              </div>
+
+              <div
+                v-for="group in currentParentGroups"
+                :key="group.parentChunkId"
+                class="parent-group result-item"
+              >
+                <div class="parent-group-header">
+                  <div class="parent-group-title">
+                    <span class="parent-group-index">
+                      {{ group.parentIndex != null ? `父块 #${group.parentIndex + 1}` : '父块' }}
+                    </span>
+                    <span class="parent-group-path">{{ group.contextPrefix || '（无标题）' }}</span>
+                  </div>
+                  <div class="parent-group-meta">
+                    <el-tag size="small" type="success" effect="plain">
+                      命中 {{ group.hitCount }}
+                    </el-tag>
+                    <el-tag v-if="group.siblingCount" size="small" type="warning" effect="plain">
+                      漏召回 {{ group.siblingCount }}
+                    </el-tag>
+                    <span v-if="group.tokenCount != null" class="parent-group-token">
+                      {{ group.tokenCount }} tokens
+                    </span>
+                  </div>
+                </div>
+                <div v-if="group.source" class="parent-group-source">{{ group.source }}</div>
+
+                <div class="parent-chunk-list">
+                  <div
+                    v-for="hit in group.hits"
+                    :key="hit.chunkId"
+                    class="parent-chunk is-hit"
+                  >
+                    <div class="parent-chunk-head">
+                      <el-tag size="small" type="success" effect="plain">
+                        命中 · 第 {{ hit.finalRank }} 名
+                      </el-tag>
+                      <span class="parent-chunk-score">{{ formatScore(hit) }}</span>
+                      <a
+                        class="parent-chunk-link"
+                        @click.prevent="goEdit({ documentId: group.documentId, chunkId: hit.chunkId })"
+                      >
+                        前往编辑 &gt;
+                      </a>
+                    </div>
+                    <div class="parent-chunk-body result-item-content" v-html="renderContent(hit.content)"></div>
+                  </div>
+
+                  <div
+                    v-for="sib in group.siblings"
+                    :key="sib.chunkId"
+                    class="parent-chunk is-miss"
+                  >
+                    <div class="parent-chunk-head">
+                      <el-tag size="small" type="info" effect="plain">
+                        未召回 · 第 {{ sib.chunkIndex + 1 }} 段
+                      </el-tag>
+                      <el-tag v-if="!sib.enabled" size="small" type="danger" effect="plain">
+                        已停用
+                      </el-tag>
+                      <span class="parent-chunk-score">{{ sib.tokenCount }} tokens</span>
+                      <a
+                        class="parent-chunk-link"
+                        @click.prevent="goEdit({ documentId: group.documentId, chunkId: sib.chunkId })"
+                      >
+                        前往编辑 &gt;
+                      </a>
+                    </div>
+                    <div class="parent-chunk-body result-item-content" v-html="renderContent(sib.content)"></div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div v-else class="result-list">
@@ -514,10 +653,12 @@ import { paramApi } from '@/api/param'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
 import { knowledgeManagementApi } from '@/api/knowledge-management'
 import type {
+  ParentChunkGroup,
   RecallResultItem,
   RecallScoreType,
   RecallTestRequest,
   RerankStage,
+  RetrievalLimits,
   RetrievalStrategy,
   RewritePath
 } from '@/types/recall-test'
@@ -540,6 +681,7 @@ const rerankThreshold = ref(-4.5)
 const candidateMultiplier = ref(3)
 const maxCandidates = ref(100)
 const rerankMaxDocs = ref<number | null>(null)
+const candidateCount = ref<number | null>(null)
 const topN = ref<number | null>(null)
 const rerankStage = ref<RerankStage>('fuse_rerank')
 const excludeKeywords = ref<string[]>([])
@@ -561,6 +703,12 @@ const bm25FilteredCount = ref<number | null>(null)
 const rerankMs = ref<number | null>(null)
 const scoreType = ref<RecallScoreType>('rrf')
 const rerankApplied = ref(false)
+// 后端回显的漏斗生效值（召回/候选池/安全上限/送入精排/精排输出/最终条数/被哪道闸门限制）
+const limits = ref<RetrievalLimits | null>(null)
+// 参数被改动后，后端回显值不再对应当前输入，漏斗需回到本地估算
+const funnelDirty = ref(false)
+// 参数管理 rerank.maxDocs 的默认值（后端已统一为 15，不再存在 yml/代码 30 的第二默认值）
+const DEFAULT_RERANK_MAX_DOCS = 15
 const hasSearched = ref(false)
 const bm25Tokens = ref<string[]>([])
 const searching = ref(false)
@@ -586,6 +734,7 @@ const rrfKOptions = [
 
 const visibleTabs = computed(() => {
   const tabs = [{ name: 'final', label: '最终结果' }]
+  if (parentGroups.value.length) tabs.push({ name: 'parent', label: '父块视图' })
   if (strategy.value === 'hybrid') tabs.push({ name: 'fusion', label: '融合结果' })
   if (enableRerank.value) tabs.push({ name: 'rerank', label: '重排结果' })
   if (strategy.value !== 'bm25') tabs.push({ name: 'vector', label: '向量召回' })
@@ -653,9 +802,90 @@ const results = ref<Record<string, RecallResultItem[]>>({
   bm25: [],
   rerank: []
 })
+const parentGroups = ref<ParentChunkGroup[]>([])
+const parentViewUngrouped = ref(0)
 
 const currentResults = computed(() => results.value[activeTab.value] || [])
-const hasResult = computed(() => currentResults.value.length > 0)
+const currentParentGroups = computed(() =>
+  activeTab.value === 'parent' ? parentGroups.value : []
+)
+const hasResult = computed(() =>
+  activeTab.value === 'parent'
+    ? parentGroups.value.length > 0
+    : currentResults.value.length > 0
+)
+const resultCountText = computed(() => {
+  if (activeTab.value === 'parent') {
+    const hits = parentGroups.value.reduce((sum, group) => sum + group.hitCount, 0)
+    return `${parentGroups.value.length} 个父块 / ${hits} 条命中`
+  }
+  return `共 ${currentResults.value.length} 条`
+})
+
+// 召回 → 精排 → 返回 漏斗：实时展示各阶段条数，解释结果条数为何与 Top-K 不一致
+const funnel = computed(() => {
+  if (!enableRerank.value) {
+    return {
+      retrieveTopK: topK.value, sentToRerank: 0, topN: topK.value, actualFinal: 0,
+      clamped: false, echo: false, truncatedBy: 'NONE', limitValue: 0
+    }
+  }
+  // 已运行且参数未改动：优先使用后端回显的漏斗生效值（不再估算）
+  const l = limits.value
+  if (hasSearched.value && !funnelDirty.value && l) {
+    const clamped = l.truncatedBy !== 'NONE'
+    return {
+      retrieveTopK: l.retrieveTopK,
+      sentToRerank: l.rerankInput,
+      topN: l.topN,
+      actualFinal: l.finalCount,
+      clamped,
+      echo: true,
+      truncatedBy: l.truncatedBy,
+      limitValue: l.truncatedBy === 'CANDIDATE_COUNT' ? l.candidateCount
+        : l.truncatedBy === 'MAX_DOCS' ? l.maxDocs
+          : l.truncatedBy === 'RECALL' ? l.retrieveTopK
+            : l.rerankOutput
+    }
+  }
+  const tk = topK.value || 0
+  const mult = candidateMultiplier.value || 1
+  const cap = maxCandidates.value || 1
+  const retrieveTopK = Math.max(tk, Math.min(cap, tk * mult))
+  const cc = candidateCount.value ?? 10
+  const md = rerankMaxDocs.value ?? DEFAULT_RERANK_MAX_DOCS
+  const sentToRerank = Math.min(retrieveTopK, cc, md)
+  const tn = topN.value ?? tk
+  return {
+    retrieveTopK,
+    sentToRerank,
+    topN: tn,
+    actualFinal: results.value.final?.length ?? 0,
+    clamped: sentToRerank < tn,
+    echo: false,
+    truncatedBy: sentToRerank < tn ? 'CANDIDATE_COUNT' : 'NONE',
+    limitValue: sentToRerank
+  }
+})
+
+// 被限制的闸门名称，用于结果解释文案
+const gateLabel = computed(() => {
+  switch (funnel.value.truncatedBy) {
+    case 'CANDIDATE_COUNT': return 'Rerank 候选池'
+    case 'MAX_DOCS': return '安全上限 maxDocs'
+    case 'RECALL': return '召回条数'
+    case 'THRESHOLD': return '精排阈值过滤'
+    default: return ''
+  }
+})
+
+// 任一漏斗相关参数变化后，标记回显失效
+watch(
+  [topK, candidateMultiplier, maxCandidates, candidateCount, rerankMaxDocs, topN, enableRerank],
+  () => {
+    funnelDirty.value = true
+  }
+)
 
 const timingText = computed(() => {
   if (elapsed.value === '--') return ''
@@ -867,7 +1097,7 @@ const scoreMetaMap: Record<RecallScoreType, { label: string }> = {
 }
 
 const activeScoreType = computed<RecallScoreType>(() => {
-  if (activeTab.value === 'final') return scoreType.value
+  if (activeTab.value === 'final' || activeTab.value === 'parent') return scoreType.value
   if (activeTab.value === 'bm25') return 'bm25_normalized'
   if (activeTab.value === 'rerank') return 'rerank_logits'
   if (activeTab.value === 'fusion') return 'rrf'
@@ -880,7 +1110,7 @@ const showScoreBar = computed(
   () => activeScoreType.value === 'cosine' || activeScoreType.value === 'bm25_normalized'
 )
 
-const formatScore = (item: RecallResultItem) => {
+const formatScore = (item: { score: number; rerankScore: number | null }) => {
   if (activeScoreType.value === 'rrf' || activeScoreType.value === 'multi_query') return item.score.toFixed(4)
   if (activeScoreType.value === 'rerank_logits') return (item.rerankScore ?? 0).toFixed(4)
   return `${(item.score * 100).toFixed(1)}%`
@@ -908,7 +1138,8 @@ const handleStart = async () => {
       rrfK: rrfK.value,
       enableRerank: enableRerank.value,
       rerankThreshold: rerankThreshold.value,
-      excludeKeywords: excludeKeywords.value
+      excludeKeywords: excludeKeywords.value,
+      includeParentView: true
     }
     if (rewriteMode.value !== 'follow') {
       payload.enableRewrite = rewriteMode.value === 'force-on'
@@ -916,6 +1147,7 @@ const handleStart = async () => {
     if (enableRerank.value) {
       payload.candidateMultiplier = candidateMultiplier.value
       payload.maxCandidates = maxCandidates.value
+      if (candidateCount.value != null) payload.candidateCount = candidateCount.value
       if (rerankMaxDocs.value != null) payload.rerankMaxDocs = rerankMaxDocs.value
       if (topN.value != null) payload.topN = topN.value
       if (strategy.value === 'hybrid') payload.rerankStage = rerankStage.value
@@ -930,8 +1162,16 @@ const handleStart = async () => {
       rerank: data.results.rerank ?? []
     }
     expandedChunkIds.value = new Set()
+    parentGroups.value = data.parentGroups ?? []
+    parentViewUngrouped.value = data.parentViewUngrouped ?? 0
+    // 本次结果没有父块分组时，避免停留在已消失的父块视图
+    if (activeTab.value === 'parent' && !parentGroups.value.length) {
+      activeTab.value = 'final'
+    }
     scoreType.value = data.scoreType
     rerankApplied.value = data.rerankApplied
+    limits.value = data.retrievalLimits ?? null
+    funnelDirty.value = false
     originalQuery.value = data.query || query.value
     rewrittenQuery.value = data.rewrittenQuery || originalQuery.value
     rewriteApplied.value = data.rewriteApplied ?? false
@@ -956,7 +1196,8 @@ const handleStart = async () => {
   }
 }
 
-const goEdit = (item: RecallResultItem) => {
+const goEdit = (item: { documentId: number | null; chunkId: number }) => {
+  if (item.documentId == null) return
   router.push({
     path: '/knowledge-snippet',
     query: { documentId: item.documentId, chunkId: item.chunkId }
@@ -974,6 +1215,7 @@ const resetParams = () => {
   candidateMultiplier.value = 3
   maxCandidates.value = 100
   rerankMaxDocs.value = null
+  candidateCount.value = null
   topN.value = null
   rerankStage.value = 'fuse_rerank'
   rewriteMode.value = 'follow'
@@ -1000,6 +1242,8 @@ const loadEffectiveParams = async () => {
 
     enableRerank.value = get('rerank.enabled', 'false') === 'true'
     rerankThreshold.value = Number(get('rerank.minScore', '-4.5'))
+    // 预填精排候选数的全局生效值，让用户在运行前就能看到实际会用多少条（默认 10）
+    candidateCount.value = Number(get('rerank.candidateCount', '10'))
 
     ElMessage.success('已读取全局生效参数')
   } catch {
@@ -1217,6 +1461,91 @@ const loadEffectiveParams = async () => {
   .rrf-select {
     width: 148px;
   }
+
+  // 漏斗可视化：召回 → 精排 → 返回
+  .funnel-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+
+    .funnel-cell {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+
+      .funnel-cell-label {
+        font-size: 11px;
+        color: #94a3b8;
+      }
+
+      .funnel-cell-num {
+        font-size: 16px;
+        font-weight: 700;
+        color: #6366f1;
+        font-variant-numeric: tabular-nums;
+
+        &.is-clamp {
+          color: #f59e0b;
+        }
+
+        .funnel-cell-sub {
+          font-size: 11px;
+          font-weight: 500;
+          color: #94a3b8;
+        }
+      }
+    }
+
+    .funnel-arrow {
+      font-size: 14px;
+      color: #cbd5e1;
+    }
+  }
+
+  .funnel-warn {
+    font-size: 12px;
+    line-height: 18px;
+    color: #d97706;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+
+  .funnel-hint {
+    font-size: 12px;
+    line-height: 18px;
+    color: #94a3b8;
+  }
+
+  .funnel-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    background: #ffffff;
+    border: 1px solid #eef2f7;
+    border-radius: 8px;
+
+    .funnel-group-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #64748b;
+    }
+
+    .param-hint {
+      font-size: 11px;
+      line-height: 17px;
+      color: #94a3b8;
+      text-align: right;
+    }
+  }
 }
 
 .panel-footer {
@@ -1408,6 +1737,135 @@ const loadEffectiveParams = async () => {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.parent-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0;
+}
+
+.parent-view-hint {
+  font-size: 12px;
+  line-height: 18px;
+  color: #94a3b8;
+}
+
+.parent-group.result-item {
+  padding: 0;
+  overflow: hidden;
+}
+
+.parent-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #eef2f7;
+}
+
+.parent-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.parent-group-index {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6366f1;
+  background: #eef2ff;
+  padding: 2px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.parent-group-path {
+  font-size: 13px;
+  color: #334155;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parent-group-meta {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.parent-group-token {
+  font-size: 12px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.parent-group-source {
+  padding: 8px 14px 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.parent-chunk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 14px;
+}
+
+.parent-chunk {
+  border: 1px solid #eef2f7;
+  border-left: 3px solid transparent;
+  border-radius: 8px;
+  padding: 10px 12px;
+
+  &.is-hit {
+    border-left-color: #10b981;
+    background: #f6fffb;
+  }
+
+  &.is-miss {
+    border-left-color: #cbd5e1;
+    background: #f8fafc;
+
+    .parent-chunk-body {
+      color: #94a3b8;
+    }
+  }
+}
+
+.parent-chunk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.parent-chunk-score {
+  font-size: 12px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.parent-chunk-link {
+  margin-left: auto;
+  font-size: 12px;
+  color: #6366f1;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+
+  &:hover {
+    color: #4f46e5;
+  }
 }
 
 .tokenization-bar {
