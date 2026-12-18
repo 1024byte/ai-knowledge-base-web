@@ -500,6 +500,15 @@
             </div>
           </div>
         </el-form-item>
+        <el-form-item label="标准答案">
+          <el-input
+            v-model="caseForm.referenceAnswer"
+            type="textarea"
+            :rows="4"
+            placeholder="可选：用于生成层评测的标准答案，开启答案生成后必填"
+          />
+          <div class="chunk-hint">开启「生成层评测」后，系统将基于检索结果生成答案，并与该标准答案计算句子级覆盖率。</div>
+        </el-form-item>
         <el-form-item label="标签">
           <el-select
             v-model="caseForm.tags"
@@ -601,7 +610,7 @@
                 <el-input-number v-model="runForm.maxCandidates" :min="1" :max="500" />
               </el-form-item>
               <el-form-item label="精排候选上限">
-                <el-input-number v-model="runForm.rerankMaxDocs" :min="1" :max="300" />
+                <el-input-number v-model="runForm.rerankMaxDocs" :min="1" :max="25" />
               </el-form-item>
               <el-form-item label="最终返回数">
                 <el-input-number v-model="runForm.topN" :min="1" :max="50" />
@@ -630,6 +639,25 @@
                 class="full-width"
                 placeholder="可手动输入，回车添加"
               />
+            </el-form-item>
+          </el-form>
+        </div>
+
+        <div class="run-section">
+          <h4 class="run-section-title">生成层评测</h4>
+          <el-form :model="runForm" label-width="100px">
+            <el-form-item label="答案生成">
+              <el-switch v-model="runForm.enableAnswerGeneration" />
+              <span class="muted-text small" style="margin-left: 8px">
+                检索后调用 LLM 生成答案，并与标准答案计算覆盖率
+              </span>
+            </el-form-item>
+            <el-form-item v-if="runForm.enableAnswerGeneration">
+              <el-alert type="warning" :closable="false" show-icon>
+                <template #title>
+                  开启后每条有标准答案的 Case 将额外调用一次 LLM，请注意 token 成本与耗时。
+                </template>
+              </el-alert>
             </el-form-item>
           </el-form>
         </div>
@@ -993,9 +1021,10 @@ const caseForm = reactive<{
   query: string
   relevantDocumentIds: number[]
   relevantChunkIds: number[]
+  referenceAnswer: string
   tags: string[]
   sortOrder: number
-}>({ query: '', relevantDocumentIds: [], relevantChunkIds: [], tags: [], sortOrder: 0 })
+}>({ query: '', relevantDocumentIds: [], relevantChunkIds: [], referenceAnswer: '', tags: [], sortOrder: 0 })
 
 const docOptions = ref<Array<{ id: number; fileName: string }>>([])
 const docLoading = ref(false)
@@ -1137,6 +1166,7 @@ const openCaseDialog = (row?: EvalCaseVO) => {
   caseForm.query = row?.query ?? ''
   caseForm.relevantDocumentIds = row ? [...row.relevantDocumentIds] : []
   caseForm.relevantChunkIds = row ? [...(row.relevantChunkIds ?? [])] : []
+  caseForm.referenceAnswer = row?.referenceAnswer ?? ''
   caseForm.tags = row ? [...row.tags] : []
   caseForm.sortOrder = row?.sortOrder ?? 0
   // 预置已有关联文档，保证回显
@@ -1161,6 +1191,7 @@ const confirmSaveCase = async () => {
       query: caseForm.query.trim(),
       relevantDocumentIds: caseForm.relevantDocumentIds,
       relevantChunkIds: caseForm.relevantChunkIds,
+      referenceAnswer: caseForm.referenceAnswer.trim() || undefined,
       tags: caseForm.tags,
       sortOrder: caseForm.sortOrder
     }
@@ -1293,9 +1324,10 @@ const runForm = reactive({
   rerankThreshold: -4.5,
   candidateMultiplier: 3,
   maxCandidates: 100,
-  rerankMaxDocs: 30,
+  rerankMaxDocs: 15,
   topN: 10,
   rewriteMode: 'follow' as 'follow' | 'on' | 'off',
+  enableAnswerGeneration: false,
   excludeKeywords: [] as string[]
 })
 
@@ -1355,6 +1387,7 @@ const confirmCreateRun = async () => {
       rerankMaxDocs: runForm.enableRerank ? runForm.rerankMaxDocs : undefined,
       topN: runForm.enableRerank ? runForm.topN : undefined,
       enableRewrite: resolveRewrite(),
+      enableAnswerGeneration: runForm.enableAnswerGeneration,
       excludeKeywords: runForm.excludeKeywords
     })
     ElMessage.success('运行已创建')

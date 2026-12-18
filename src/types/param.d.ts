@@ -7,7 +7,7 @@
 export type ParamType = 'INT' | 'DOUBLE' | 'BOOLEAN' | 'STRING'
 
 /** 操作动作 */
-export type ParamAction = 'SAVE' | 'APPLY' | 'ROLLBACK' | 'RESET'
+export type ParamAction = 'SAVE' | 'APPLY' | 'ROLLBACK' | 'RESET' | 'UPDATE_DESC'
 
 /** 参数列表项（GET /api/params） */
 export interface ParamItemVO {
@@ -73,4 +73,12 @@ export interface ParamSaveRequest {
 export interface ParamSingleRequest {
   /** 参数键 */
   paramKey: string
+}
+
+/** 更新参数描述请求体（POST /api/params/description，仅管理员） */
+export interface ParamDescRequest {
+  /** 参数键 */
+  paramKey: string
+  /** 参数说明文案，1~500 字 */
+  description: string
 }

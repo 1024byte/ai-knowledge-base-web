@@ -3,7 +3,8 @@ import type {
   ParamItemVO,
   ParamHistory,
   ParamSaveRequest,
-  ParamSingleRequest
+  ParamSingleRequest,
+  ParamDescRequest
 } from '@/types/param'
 
 const BASE = '/params'
@@ -31,5 +32,9 @@ export const paramApi = {
 
   history: (params: { paramKey?: string }): Promise<ParamHistory[]> => {
     return apiClient.get(`${BASE}/history`, { params })
+  },
+
+  updateDescription: (data: ParamDescRequest): Promise<null> => {
+    return apiClient.post(`${BASE}/description`, data)
   }
 }

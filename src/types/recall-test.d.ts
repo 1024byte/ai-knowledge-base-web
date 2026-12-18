@@ -56,9 +56,9 @@ export interface RecallTestRequest {
   candidateMultiplier?: number
   /** 候选池上限（1~500），默认后端 100 */
   maxCandidates?: number
-  /** 安全上限（运维级，1~300），仅本次测试生效；不传则使用参数管理 rerank.maxDocs（默认 15）。与 candidateCount 取较小值 */
+  /** 安全上限（运维级，1~25），仅本次测试生效；不传则使用参数管理 rerank.maxDocs（默认 15）。与 candidateCount 取较小值 */
   rerankMaxDocs?: number
-  /** Rerank 候选池（1~300），实际送入 Cross-Encoder 的候选条数；不传则使用参数管理 rerank.candidateCount（默认 10）。须 ≥ topN，否则结果条数达不到 topN */
+  /** Rerank 候选池（0~25），实际送入 Cross-Encoder 的候选条数；不传则使用参数管理 rerank.candidateCount（默认 10）。须 ≥ topN，否则结果条数达不到 topN */
   candidateCount?: number
   /** 最终返回数量（1~50），不传则等于 topK */
   topN?: number

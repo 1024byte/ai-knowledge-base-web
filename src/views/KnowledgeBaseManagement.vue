@@ -625,7 +625,7 @@ const handleSubmit = async () => {
 
 const handleDelete = async (row: KnowledgeBaseItem) => {
   try {
-    await ElMessageBox.confirm(`确定要删除知识库「${row.name}」吗？`, '删除确认', {
+    await ElMessageBox.confirm(`确定要删除知识库「${row.name}」吗？其文档、会话与评测数据将一并清除，不可恢复。`, '删除确认', {
       type: 'warning',
       confirmButtonText: '确定',
       cancelButtonText: '取消'
@@ -641,7 +641,7 @@ const handleDelete = async (row: KnowledgeBaseItem) => {
 const handleBatchDelete = async () => {
   try {
     await ElMessageBox.confirm(
-      `确定要删除选中的 ${selectedIds.value.length} 个知识库吗？`,
+      `确定要删除选中的 ${selectedIds.value.length} 个知识库吗？其文档、会话与评测数据将一并清除，不可恢复。`,
       '批量删除确认',
       {
         type: 'warning',

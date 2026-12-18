@@ -59,9 +59,14 @@
             <el-tag size="small" type="info" effect="plain">{{ row.category }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="参数" min-width="220">
+        <el-table-column label="参数" width="310" class-name="param-col" label-class-name="param-col">
           <template #default="{ row }">
             <param-cell :row="row" />
+          </template>
+        </el-table-column>
+        <el-table-column label="描述" min-width="240" class-name="desc-col" label-class-name="desc-col">
+          <template #default="{ row }">
+            <description-cell :row="row" :is-admin="isAdmin" @saved="onSaved" />
           </template>
         </el-table-column>
         <el-table-column label="类型" width="80" align="center">
@@ -102,10 +107,16 @@
 
           <!-- 常用参数 + 聚合行 -->
           <el-table :data="group.basicRows" :header-cell-style="headerCellStyle" row-key="paramKey">
-            <el-table-column label="参数" min-width="240">
+            <el-table-column label="参数" width="310" class-name="param-col" label-class-name="param-col">
               <template #default="{ row }">
                 <param-cell v-if="!row.__aggregate" :row="row" />
                 <aggregate-cell v-else :row="row" @expand="toggleAdvanced(group.category)" />
+              </template>
+            </el-table-column>
+            <el-table-column label="描述" min-width="240" class-name="desc-col" label-class-name="desc-col">
+              <template #default="{ row }">
+                <description-cell v-if="!row.__aggregate" :row="row" :is-admin="isAdmin" @saved="onSaved" />
+                <span v-else class="aggregate-value">—</span>
               </template>
             </el-table-column>
             <el-table-column label="类型" width="80" align="center">
@@ -154,9 +165,14 @@
               row-key="paramKey"
               class="advanced-table"
             >
-              <el-table-column label="参数" min-width="240">
+              <el-table-column label="参数" width="310" class-name="param-col" label-class-name="param-col">
                 <template #default="{ row }">
                   <param-cell :row="row" />
+                </template>
+              </el-table-column>
+              <el-table-column label="描述" min-width="240" class-name="desc-col" label-class-name="desc-col">
+                <template #default="{ row }">
+                  <description-cell :row="row" :is-admin="isAdmin" @saved="onSaved" />
                 </template>
               </el-table-column>
               <el-table-column label="类型" width="80" align="center">
@@ -234,6 +250,7 @@ import ParamCell from './components/ParamCell.vue'
 import EffectiveCell from './components/EffectiveCell.vue'
 import ActionCell from './components/ActionCell.vue'
 import AggregateCell from './components/AggregateCell.vue'
+import DescriptionCell from './components/DescriptionCell.vue'
 
 const userStore = useUserStore()
 
@@ -398,7 +415,7 @@ const typeTagType = (t: ParamType) => {
 }
 
 const actionText = (a: ParamAction) => {
-  const map: Record<ParamAction, string> = { SAVE: '保存', APPLY: '应用', ROLLBACK: '回退', RESET: '重置' }
+  const map: Record<ParamAction, string> = { SAVE: '保存', APPLY: '应用', ROLLBACK: '回退', RESET: '重置', UPDATE_DESC: '改描述' }
   return map[a] || a
 }
 const actionTagType = (a: ParamAction) => {
@@ -587,6 +604,16 @@ onMounted(() => {
 
   :deep(.el-table__row:hover > td) {
     background: #f8fafc !important;
+  }
+
+  /* 描述列紧贴参数列，并允许文字自动换行 */
+  :deep(.param-col .cell) {
+    padding-right: 1px;
+  }
+
+  :deep(.desc-col .cell) {
+    padding-left: 0;
+    padding-right: 23px;
   }
 }
 

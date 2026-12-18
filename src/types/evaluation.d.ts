@@ -28,6 +28,8 @@ export interface EvalCaseVO {
   query: string
   relevantDocumentIds: number[]
   relevantChunkIds: number[]
+  /** 标准答案，用于生成层评测 */
+  referenceAnswer: string | null
   relevantDocuments: Array<{ id: number; name: string }>
   tags: string[]
   sortOrder: number
@@ -51,6 +53,8 @@ export interface EvalCaseRequest {
   relevantDocumentIds?: number[]
   /** 证据切片；为空表示按文档级口径评测 */
   relevantChunkIds?: number[]
+  /** 标准答案，用于生成层评测 */
+  referenceAnswer?: string
   tags?: string[]
   sortOrder?: number
 }
@@ -91,6 +95,8 @@ export interface EvalRunCreateRequest {
   maxCandidates?: number
   topN?: number
   enableRewrite: boolean
+  /** 是否启用生成层评测：检索后调用 LLM 生成答案并计算答案覆盖率 */
+  enableAnswerGeneration?: boolean
   excludeKeywords?: string[]
 }
 
@@ -109,6 +115,8 @@ export interface EvalRunConfig {
   maxCandidates?: number
   topN?: number
   enableRewrite: boolean
+  /** 是否启用生成层评测 */
+  enableAnswerGeneration?: boolean
   excludeKeywords: string[]
 }
 
@@ -133,6 +141,10 @@ export interface EvalMetricsSummary {
   contentNdcg?: Record<string, number> | null
   chunkAnnotatedCount?: number
   documentLevelCount?: number
+  /** 生成层评测：平均答案覆盖率，仅统计开启答案生成且有标准答案的 Case */
+  answerRecall?: number | null
+  /** 生成层评测：参与答案质量统计的 Case 数 */
+  answerEvaluatedCount?: number | null
   avgMs: number
   p50Ms: number
   p95Ms: number
@@ -248,6 +260,8 @@ export interface EvalRunCaseVO {
   contentRecallAt5?: number | null
   contentNdcgAt10?: number | null
   contentMrr?: number | null
+  /** 生成层评测：答案对标准答案的覆盖率，未启用为 null */
+  answerRecall?: number | null
   totalMs: number | null
   /** 分阶段耗时：改写 / 向量召回 / 关键词召回 / 重排，未启用为 null */
   rewriteMs?: number | null
@@ -263,6 +277,12 @@ export interface EvalRunCaseVO {
 export interface EvalRunCaseDetailVO extends EvalRunCaseVO {
   retrievedDocumentIds: number[]
   retrievedScores: number[]
+  /** 生成层评测：标准答案 */
+  referenceAnswer: string | null
+  /** 生成层评测：模型生成的答案 */
+  generatedAnswer: string | null
+  /** 生成层评测：答案覆盖率 */
+  answerRecall: number | null
   resultSnapshot: RecallTestResult | null
 }
 

@@ -28,6 +28,7 @@
           </el-select>
 
           <el-select
+            v-if="selectedKbs.length"
             v-model="selectedDocs"
             class="full-width"
             multiple
@@ -35,8 +36,7 @@
             collapse-tags-tooltip
             filterable
             :loading="docLoading"
-            :disabled="selectedKbs.length === 0"
-            :placeholder="selectedKbs.length ? '选择文档' : '请先选择知识库'"
+            placeholder="选择文档（可选，默认全部）"
           >
             <el-option
               v-for="doc in documents"
@@ -48,7 +48,12 @@
         </div>
 
         <div class="form-section">
-          <div class="form-section-label">检索策略</div>
+          <div class="form-section-label">
+            <span>检索模式</span>
+            <el-tooltip content="选择检索策略与是否精排；下方参数会随模式自动显隐，仅影响本次测试" placement="top">
+              <el-icon class="param-tip"><QuestionFilled /></el-icon>
+            </el-tooltip>
+          </div>
           <el-radio-group v-model="strategy" class="strategy-group">
             <el-radio-button
               v-for="opt in strategyOptions"
@@ -58,6 +63,15 @@
               {{ opt.label }}
             </el-radio-button>
           </el-radio-group>
+          <div class="param-row">
+            <span class="param-name">
+              启用精排 (Rerank)
+              <el-tooltip content="对召回结果调用重排序模型精排，hybrid / vector / bm25 三种策略均生效" placement="top">
+                <el-icon class="param-tip"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </span>
+            <el-switch v-model="enableRerank" size="small" />
+          </div>
         </div>
 
         <div class="form-section">
@@ -77,30 +91,6 @@
 
         <div class="form-section">
           <div class="form-section-label">
-            <span>排除关键词</span>
-          </div>
-          <el-select
-            v-model="excludeKeywords"
-            class="full-width"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            clearable
-            :reserve-keyword="false"
-            placeholder="输入关键词后回车添加（可选）"
-          >
-            <el-option
-              v-for="kw in excludeKeywords"
-              :key="kw"
-              :label="kw"
-              :value="kw"
-            />
-          </el-select>
-        </div>
-
-        <div class="form-section">
-          <div class="form-section-label">
             <span>高级参数</span>
             <span class="label-actions">
               <el-button class="reset-btn" text size="small" type="primary" @click="loadEffectiveParams">读取生效参数</el-button>
@@ -110,7 +100,7 @@
           <div class="param-row">
             <span class="param-name">
               Top-K
-              <el-tooltip content="每路原始候选数量上限；阈值过滤后实际返回数量可能更少" placement="top">
+              <el-tooltip content="每路召回的原始候选数。调大：召回覆盖更广，精排与耗时上升；调小：更快但可能漏掉正确答案" placement="top">
                 <el-icon class="param-tip"><QuestionFilled /></el-icon>
               </el-tooltip>
             </span>
@@ -128,7 +118,7 @@
             <div class="param-row">
               <span class="param-name">
                 向量相似度阈值
-                <el-tooltip content="仅过滤向量路的余弦相似度，不影响 BM25 候选" placement="top">
+                <el-tooltip content="仅过滤向量路的余弦相似度，不影响 BM25。调大：结果更准但可能漏召回；调小：召回更多但噪声增加" placement="top">
                   <el-icon class="param-tip"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </span>
@@ -147,7 +137,7 @@
             <div class="param-row">
               <span class="param-name">
                 BM25 相对分数阈值
-                <el-tooltip content="按本次最高 BM25 原始分归一化后过滤；0 表示不过滤，与生产混合检索默认行为一致" placement="top">
+                <el-tooltip content="按本次最高 BM25 原始分归一化后过滤，0=不过滤（与生产默认一致）。调大：过滤更多低相关片段；调小：保留更多长尾命中" placement="top">
                   <el-icon class="param-tip"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </span>
@@ -168,7 +158,7 @@
             <div class="param-row">
               <span class="param-name">
                 RRF 平滑系数 K
-                <el-tooltip content="RRF 融合排序中的平滑系数，K 越小排名靠前的结果权重越高" placement="top">
+                <el-tooltip content="RRF 融合排序平滑系数。调大：各路结果更平滑均衡；调小：更强调各路头部排名" placement="top">
                   <el-icon class="param-tip"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </span>
@@ -194,21 +184,12 @@
             </div>
           </div>
 
-          <div class="rerank-settings">
+          <div v-if="enableRerank" class="rerank-settings">
             <div class="rerank-settings-title">重排序设置</div>
             <div class="param-row">
               <span class="param-name">
-                启用 Rerank
-                <el-tooltip content="对召回结果调用重排序模型进行精排，hybrid / vector / bm25 三种策略均生效" placement="top">
-                  <el-icon class="param-tip"><QuestionFilled /></el-icon>
-                </el-tooltip>
-              </span>
-              <el-switch v-model="enableRerank" size="small" />
-            </div>
-            <div class="param-row">
-              <span class="param-name">
                 Rerank 阈值 (logits)
-                <el-tooltip content="Rerank 模型 logits 分数阈值，值越大越严格（保留越少），越小越宽松（保留越多）。建议范围 -20 ~ 20" placement="top">
+                <el-tooltip content="精排 logits 分数阈值，建议 -20~20。调大：更严格、保留更少但更精准；调小：更宽松、保留更多但噪声增加" placement="top">
                   <el-icon class="param-tip"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </span>
@@ -220,13 +201,11 @@
                 :precision="2"
                 size="small"
                 controls-position="right"
-                :disabled="!enableRerank"
                 class="param-number"
               />
             </div>
 
-            <template v-if="enableRerank">
-              <!-- 漏斗可视化：实时展示 召回 → 精排 → 返回 各阶段条数，解释结果为何与 Top-K 不一致 -->
+            <!-- 漏斗可视化：实时展示 召回 → 精排 → 返回 各阶段条数，解释结果为何与 Top-K 不一致 -->
               <div class="funnel-bar">
                 <div class="funnel-cell">
                   <span class="funnel-cell-label">召回</span>
@@ -259,7 +238,7 @@
                 <div class="param-row">
                   <span class="param-name">
                     候选池倍数
-                    <el-tooltip content="召回候选数 = Top-K × 倍数，再受候选池上限约束" placement="top">
+                    <el-tooltip content="召回候选数 = Top-K × 倍数，再受候选池上限约束。调大：扩大粗排来源、提升覆盖；调小：降低召回与精排开销" placement="top">
                       <el-icon class="param-tip"><QuestionFilled /></el-icon>
                     </el-tooltip>
                   </span>
@@ -276,7 +255,7 @@
                 <div class="param-row">
                   <span class="param-name">
                     候选池上限
-                    <el-tooltip content="候选池最多保留的片段数，作为精排候选的来源池" placement="top">
+                    <el-tooltip content="候选池最多保留的片段数，作为精排来源池。调大：允许更多粗排候选；调小：候选池更容易触顶、覆盖变窄" placement="top">
                       <el-icon class="param-tip"><QuestionFilled /></el-icon>
                     </el-tooltip>
                   </span>
@@ -298,14 +277,14 @@
                 <div class="param-row">
                   <span class="param-name">
                     Rerank 候选池 (candidateCount)
-                    <el-tooltip content="实际送入 Rerank 模型的候选条数，按粗排顺序取前 N 条。须 ≥ 最终返回数，否则结果会被钳制。调大：召回更全但更慢；调小：更快但可能漏掉正确答案。本次测试仅覆盖、不写库、不影响生产；留空使用参数管理默认 10" placement="top">
+                    <el-tooltip content="实际送入 Rerank 模型的候选条数，按粗排顺序取前 N 条。须 ≥ 最终返回数，若小于最终返回数，结果会被截断。上限 25：与安全上限 maxDocs 同口径，本地精排调大易 OOM，云端魔力方舟 ≤25 免费、百炼按量计费。本次测试仅覆盖、不写库、不影响生产；留空使用参数管理默认 10" placement="top">
                       <el-icon class="param-tip"><QuestionFilled /></el-icon>
                     </el-tooltip>
                   </span>
                   <el-input-number
                     v-model="candidateCount"
                     :min="0"
-                    :max="300"
+                    :max="25"
                     :step="1"
                     :precision="0"
                     size="small"
@@ -319,14 +298,14 @@
                   <div class="param-row">
                     <span class="param-name">
                       安全上限 (maxDocs)
-                      <el-tooltip content="运维级参数：单次精排最多处理多少条，用于控制 token 成本与内存，通常不用改。与 Rerank 候选池取较小值。本次测试仅覆盖参数管理 rerank.maxDocs，不写库、不影响生产；留空使用参数管理值（默认 15）" placement="top">
+                      <el-tooltip content="运维级参数：单次精排最多处理条数，控制 token 成本与内存，通常不用改；与 Rerank 候选池取较小值。上限 25：本地精排调大易 OOM 且变慢，魔力方舟 ≤25 免费，百炼按量计费。调大：精排覆盖更多但成本上升；调小：成本更低。本次仅覆盖、不写库、不影响生产；留空用参数管理值（默认 15）" placement="top">
                         <el-icon class="param-tip"><QuestionFilled /></el-icon>
                       </el-tooltip>
                     </span>
                     <el-input-number
                       v-model="rerankMaxDocs"
                       :min="1"
-                      :max="300"
+                      :max="25"
                       :step="1"
                       :precision="0"
                       size="small"
@@ -357,7 +336,7 @@
                 <div class="param-row">
                   <span class="param-name">
                     最终返回数 (topN)
-                    <el-tooltip content="精排、阈值过滤后返回的片段数，留空时使用 Top-K" placement="top">
+                    <el-tooltip content="精排阈值过滤后最终返回条数，留空=Top-K。调大：展示更多结果；调小：只看最相关的几条" placement="top">
                       <el-icon class="param-tip"><QuestionFilled /></el-icon>
                     </el-tooltip>
                   </span>
@@ -375,7 +354,6 @@
                 </div>
                 <div class="param-hint">最终结果 = 精排结果阈值过滤后取 topN（{{ funnel.topN }}）</div>
               </div>
-            </template>
           </div>
         </div>
       </div>
@@ -597,6 +575,16 @@
                         {{ rankMovement(item).icon }} {{ rankMovement(item).text }}
                       </el-tag>
                     </template>
+                    <template v-else-if="activeTab === 'final' && rerankApplied">
+                      <template v-if="rankShiftOf(item)">
+                        <span class="rank-shift">
+                          召回#{{ rankShiftOf(item)?.coarse }} → 精排#{{ rankShiftOf(item)?.rerank }}
+                        </span>
+                        <el-tag size="small" :type="rankShiftTag(item)?.type" class="source-tag">
+                          {{ rankShiftTag(item)?.text }}
+                        </el-tag>
+                      </template>
+                    </template>
                   </div>
                   <span class="result-item-score">{{ activeScoreMeta.label }} {{ formatScore(item) }}</span>
                 </div>
@@ -684,7 +672,6 @@ const rerankMaxDocs = ref<number | null>(null)
 const candidateCount = ref<number | null>(null)
 const topN = ref<number | null>(null)
 const rerankStage = ref<RerankStage>('fuse_rerank')
-const excludeKeywords = ref<string[]>([])
 const rewriteMode = ref<'follow' | 'force-on' | 'force-off'>('follow')
 const originalQuery = ref('')
 const rewrittenQuery = ref('')
@@ -1123,6 +1110,33 @@ const rankMovement = (item: RecallResultItem) => {
   return { icon: '➖', text: '持平', type: 'info' }
 }
 
+// chunkId → 粗排/精排排名对照：final 列表是 rerank 列表过滤取 topN 后的子集，用 chunkId 反查，不改后端契约
+const rerankRankMap = computed(() => {
+  const map = new Map<number, { coarse: number; rerank: number }>()
+  for (const item of results.value.rerank ?? []) {
+    if (item.coarseRank != null && item.rerankRank != null) {
+      map.set(item.chunkId, { coarse: item.coarseRank, rerank: item.rerankRank })
+    }
+  }
+  return map
+})
+
+/** 最终结果中该片段的「召回排名 → 精排排名」对照；未执行精排或不在精排列表时返回 null */
+const rankShiftOf = (item: RecallResultItem): { coarse: number; rerank: number; delta: number } | null => {
+  const entry = rerankRankMap.value.get(item.chunkId)
+  if (!entry) return null
+  // delta>0 表示精排后名次上升（排名数值变小）
+  return { coarse: entry.coarse, rerank: entry.rerank, delta: entry.coarse - entry.rerank }
+}
+
+const rankShiftTag = (item: RecallResultItem): { text: string; type: 'success' | 'danger' | 'info' } | null => {
+  const shift = rankShiftOf(item)
+  if (!shift) return null
+  if (shift.delta > 0) return { text: `↑${shift.delta}`, type: 'success' }
+  if (shift.delta < 0) return { text: `↓${-shift.delta}`, type: 'danger' }
+  return { text: '持平', type: 'info' }
+}
+
 const handleStart = async () => {
   if (searching.value) return
   searching.value = true
@@ -1138,7 +1152,6 @@ const handleStart = async () => {
       rrfK: rrfK.value,
       enableRerank: enableRerank.value,
       rerankThreshold: rerankThreshold.value,
-      excludeKeywords: excludeKeywords.value,
       includeParentView: true
     }
     if (rewriteMode.value !== 'follow') {
@@ -1935,6 +1948,13 @@ const loadEffectiveParams = async () => {
       background: #eef2ff;
       padding: 2px 8px;
       border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    .rank-shift {
+      font-size: 12px;
+      color: #64748b;
+      font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
 

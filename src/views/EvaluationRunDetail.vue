@@ -179,6 +179,13 @@
             </div>
           </div>
         </el-col>
+        <el-col v-if="run.metricsSummary.answerRecall != null" :xs="12" :sm="4">
+          <div class="metric-card metric-card--stats">
+            <div class="metric-label">答案覆盖率</div>
+            <div class="metric-value-median">{{ formatPercent(run.metricsSummary.answerRecall) }}</div>
+            <div class="metric-sub">{{ run.metricsSummary.answerEvaluatedCount ?? 0 }} 个 Case 参与统计</div>
+          </div>
+        </el-col>
       </el-row>
     </template>
 
@@ -450,6 +457,24 @@
                     <span class="retrieval-query-text">
                       {{ expandInfo(row)?.retrievalQueries.join(' / ') }}
                     </span>
+                  </div>
+                </div>
+                <div v-if="caseDetails[row.id]?.generatedAnswer || caseDetails[row.id]?.referenceAnswer" class="answer-quality-section">
+                  <div class="expand-head">
+                    <h4>答案质量</h4>
+                    <span v-if="caseDetails[row.id]?.answerRecall != null" class="answer-recall-badge">
+                      覆盖率 {{ formatPercent(caseDetails[row.id]?.answerRecall) }}
+                    </span>
+                  </div>
+                  <div class="answer-compare-grid">
+                    <div v-if="caseDetails[row.id]?.referenceAnswer" class="answer-block">
+                      <div class="answer-label">标准答案</div>
+                      <div class="answer-content" v-html="renderMarkdown(caseDetails[row.id]?.referenceAnswer ?? '')"></div>
+                    </div>
+                    <div v-if="caseDetails[row.id]?.generatedAnswer" class="answer-block">
+                      <div class="answer-label">模型答案</div>
+                      <div class="answer-content" v-html="renderMarkdown(caseDetails[row.id]?.generatedAnswer ?? '')"></div>
+                    </div>
                   </div>
                 </div>
                 <div class="expand-head">
@@ -1182,6 +1207,80 @@ onBeforeUnmount(() => {
 .progress-bar {
   margin-bottom: 12px;
   border-radius: 2px;
+}
+
+.answer-quality-section {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 6px;
+
+  .answer-recall-badge {
+    font-size: 13px;
+    font-weight: 600;
+    color: #0284c7;
+    background: #e0f2fe;
+    padding: 2px 10px;
+    border-radius: 12px;
+  }
+
+  .answer-compare-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-top: 8px;
+
+    @media (max-width: 768px) {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .answer-block {
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 4px;
+    padding: 10px 12px;
+  }
+
+  .answer-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+    margin-bottom: 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  .answer-content {
+    font-size: 13px;
+    line-height: 1.6;
+    color: #334155;
+    max-height: 300px;
+    overflow-y: auto;
+
+    :deep(p) {
+      margin: 0 0 8px;
+      &:last-child { margin-bottom: 0; }
+    }
+    :deep(ul), :deep(ol) {
+      margin: 0 0 8px;
+      padding-left: 20px;
+    }
+    :deep(pre) {
+      background: #f1f5f9;
+      padding: 8px;
+      border-radius: 4px;
+      overflow-x: auto;
+      font-size: 12px;
+    }
+    :deep(code) {
+      background: #f1f5f9;
+      padding: 1px 4px;
+      border-radius: 3px;
+      font-size: 12px;
+    }
+  }
 }
 
 .snapshot-collapse {

@@ -792,7 +792,7 @@ const handleDownload = (row: KnowledgeDocument) => {
 
 const handleDelete = async (row: KnowledgeDocument) => {
   try {
-    await ElMessageBox.confirm(`确定要删除文档「${row.title}」吗？`, '删除确认', {
+    await ElMessageBox.confirm(`确定要删除文档「${row.title}」吗？删除后切片、向量与文件将一并清除，不可恢复。`, '删除确认', {
       type: 'warning',
       confirmButtonText: '确定',
       cancelButtonText: '取消'
@@ -808,7 +808,7 @@ const handleDelete = async (row: KnowledgeDocument) => {
 const handleBatchDelete = async () => {
   try {
     await ElMessageBox.confirm(
-      `确定要删除选中的 ${selectedIds.value.length} 个文档吗？`,
+      `确定要删除选中的 ${selectedIds.value.length} 个文档吗？删除后切片、向量与文件将一并清除，不可恢复。`,
       '批量删除确认',
       {
         type: 'warning',

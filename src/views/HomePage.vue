@@ -342,13 +342,15 @@ const share = (value: number): string => {
 const BIZ_LABELS: Record<string, string> = {
   CHAT: '智能问答',
   RERANK: '精排',
-  REWRITE: '查询改写'
+  REWRITE: '查询改写',
+  EVAL_GEN: '评测生成'
 }
 
 const BIZ_COLORS: Record<string, string> = {
   CHAT: '#409eff',
   RERANK: '#e6a23c',
-  REWRITE: '#67c23a'
+  REWRITE: '#67c23a',
+  EVAL_GEN: '#9254de'
 }
 
 const bizLabel = (bizType: string): string => BIZ_LABELS[bizType] ?? bizType
