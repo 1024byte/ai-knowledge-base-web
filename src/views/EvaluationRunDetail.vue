@@ -187,6 +187,40 @@
           </div>
         </el-col>
       </el-row>
+
+      <!-- 证据规模分组：区分单证据与多证据 Case，避免跨片段难度被整体均值掩盖 -->
+      <section v-if="evidenceGroups.length" class="section-card evidence-section">
+        <div class="rewrite-analysis-heading">
+          <h3 class="section-title">证据规模分组</h3>
+          <span class="section-note">切片级口径，仅统计标注了证据切片的 Case</span>
+        </div>
+        <table class="evidence-table">
+          <thead>
+            <tr>
+              <th>分组</th>
+              <th>Case 数</th>
+              <th>Recall@5</th>
+              <th>Hit@5</th>
+              <th>全证据命中率</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="g in evidenceGroups" :key="g.key" :class="{ 'is-multi': g.key === 'multi' }">
+              <td>{{ g.label }}</td>
+              <td>{{ g.count }}</td>
+              <td>{{ formatPercent(g.recallAt5) }}</td>
+              <td>{{ formatPercent(g.hitAt5) }}</td>
+              <td>{{ formatPercent(g.fullEvidenceRate) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="evidence-footnote">
+          多证据 Case 的 Hit@5 只要命中任一标注块即算命中，天然偏松；判断跨片段能力请以 Recall@5 与全证据命中率为主。
+          <template v-if="unannotatedCaseCount > 0">
+            另有 {{ unannotatedCaseCount }} 个 Case 未标注证据切片，不计入本表。
+          </template>
+        </div>
+      </section>
     </template>
 
     <!-- 改写分析：新增字段为空时保留区域并显示未记录，兼容历史运行 -->
@@ -886,6 +920,50 @@ const primaryNdcg = computed(() => {
   if (metricLevel.value === 'CONTENT') return m.contentNdcg ?? m.ndcg
   return metricLevel.value === 'CHUNK' ? (m.chunkNdcg ?? m.ndcg) : m.ndcg
 })
+
+interface EvidenceGroup {
+  key: string
+  label: string
+  count: number
+  recallAt5: number
+  hitAt5: number
+  fullEvidenceRate: number
+}
+
+/** 标注了证据切片但未产出切片级指标的 Case（如运行失败），按未标注口径一并排除 */
+const unannotatedCaseCount = computed(
+  () => cases.value.filter((c) => (c.relevantChunkIds?.length ?? 0) === 0).length
+)
+
+/**
+ * 证据规模分组：按标注证据切片数量拆成单证据 / 多证据两组。
+ *
+ * <p>切片级 Recall@5 的分母是标注块数，多证据 Case 天然更难拿满分；
+ * 混在一起求均值会把这类难度差异抹平。Hit@5 用 recall@5 &gt; 0 推导，
+ * 与后端 hitAtK 的「任一命中即命中」语义一致；全证据命中率则要求召回全部标注块。</p>
+ */
+const evidenceGroups = computed<EvidenceGroup[]>(() => {
+  const annotated = cases.value.filter(
+    (c) => (c.relevantChunkIds?.length ?? 0) > 0 && c.chunkRecallAt5 != null
+  )
+  const build = (key: string, label: string, list: EvalRunCaseVO[]): EvidenceGroup | null => {
+    if (!list.length) return null
+    const recalls = list.map((c) => c.chunkRecallAt5 ?? 0)
+    const sum = recalls.reduce((acc, v) => acc + v, 0)
+    return {
+      key,
+      label,
+      count: list.length,
+      recallAt5: sum / list.length,
+      hitAt5: recalls.filter((v) => v > 0).length / list.length,
+      fullEvidenceRate: recalls.filter((v) => v >= 0.9999).length / list.length
+    }
+  }
+  return [
+    build('single', '单证据（1 个）', annotated.filter((c) => (c.relevantChunkIds?.length ?? 0) === 1)),
+    build('multi', '多证据（≥2 个）', annotated.filter((c) => (c.relevantChunkIds?.length ?? 0) >= 2))
+  ].filter((g): g is EvidenceGroup => g !== null)
+})
 const kRows = computed(() => {
   const m = run.value.metricsSummary
   if (!m) return []
@@ -1207,6 +1285,57 @@ onBeforeUnmount(() => {
 .progress-bar {
   margin-bottom: 12px;
   border-radius: 2px;
+}
+
+.evidence-section {
+  margin-top: 16px;
+
+  .evidence-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    color: #334155;
+
+    th {
+      text-align: left;
+      font-weight: 600;
+      font-size: 12px;
+      color: #64748b;
+      padding: 8px 12px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+
+    th:not(:first-child),
+    td:not(:first-child) {
+      text-align: right;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .is-multi {
+      background: #f0f9ff;
+
+      td {
+        font-weight: 500;
+      }
+    }
+  }
+
+  .evidence-footnote {
+    margin-top: 10px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #64748b;
+  }
 }
 
 .answer-quality-section {
