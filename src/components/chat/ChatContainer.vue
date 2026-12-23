@@ -18,17 +18,17 @@
         <div class="chat-title-left">
           <h3>AI 智能问答</h3>
           <p>基于已向量化的知识片段回答问题</p>
-          <!-- 问答范围：可选筛选项，默认全部可见知识库 -->
+          <!-- 问答范围：单库检索，默认沿用上次选择 -->
           <div v-if="kbOptions.length > 0" class="scope-row">
             <el-icon :size="14"><Collection /></el-icon>
             <span class="scope-label">检索范围</span>
             <el-select
-              :model-value="scopeKbId ?? 0"
+              :model-value="scopeKbId ?? undefined"
               size="small"
               class="scope-select"
+              placeholder="请选择知识库"
               @change="handleScopeChange"
             >
-              <el-option :value="0" label="全部知识库" />
               <el-option
                 v-for="kb in kbOptions"
                 :key="kb.id"
@@ -36,6 +36,10 @@
                 :label="kb.name"
               />
             </el-select>
+          </div>
+          <div v-else class="scope-row">
+            <el-icon :size="14"><Collection /></el-icon>
+            <span class="scope-label">暂无可检索的知识库，请先在知识管理中完成解析与向量化</span>
           </div>
         </div>
         <span class="chat-session-no">会话 #{{ sessionNo }}</span>
@@ -111,9 +115,9 @@
             v-model="inputText"
             type="textarea"
             :rows="3"
-            placeholder="请输入客户咨询内容..."
+            :placeholder="scopeKbId ? '请输入客户咨询内容...' : '请先选择检索的知识库'"
             resize="none"
-            :disabled="isLoading && !isStreaming"
+            :disabled="!scopeKbId || (isLoading && !isStreaming)"
             @keydown.enter.exact.prevent="handleSend"
           />
           <div class="input-footer">
@@ -128,7 +132,7 @@
             <el-button
               v-else
               type="primary"
-              :disabled="!inputText.trim() || (isLoading && !isStreaming)"
+              :disabled="!scopeKbId || !inputText.trim() || (isLoading && !isStreaming)"
               @click="handleSend"
             >
               <el-icon :size="16"><Position /></el-icon>
@@ -263,6 +267,10 @@ watch(
 )
 
 const handleSend = async () => {
+  if (!scopeKbId.value) {
+    ElMessage.warning('请先选择检索的知识库')
+    return
+  }
   if (!inputText.value.trim()) return
 
   const question = inputText.value
@@ -278,13 +286,13 @@ const handleStop = () => {
   stopStreaming()
 }
 
-/** 切换检索范围：仅影响后续提问；会话已有消息时提示是否新建会话 */
+/** 切换检索范围（单库）：仅影响后续提问；会话已有消息时提示是否新建会话 */
 const handleScopeChange = async (value: number) => {
-  const nextKbId = value > 0 ? value : null
-  if (nextKbId === scopeKbId.value) return
+  if (value == null || value <= 0) return
+  if (value === scopeKbId.value) return
 
   // 先应用范围，确认框只决定是否同时新建会话，避免下拉显示回跳
-  setScopeKbId(nextKbId)
+  setScopeKbId(value)
 
   if (messages.value.length > 0 && !isStreaming.value) {
     try {

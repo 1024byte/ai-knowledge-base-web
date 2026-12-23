@@ -323,7 +323,7 @@
           :closable="false"
           title="说明"
           show-icon
-          description="调用本地 LLM 基于文档片段反向问出自然语言问题；任务在后台异步执行，生成过程可随时取消；单次最多处理 40 个片段。模型未返回有效问题的片段会自动跳过，最终 Case 数可能少于预计数量"
+          description="调用当前生效的对话模型（模型配置 → CHAT，云端模型会产生 token 消耗）基于文档片段反向问出自然语言问题；任务在后台异步执行，生成过程可随时取消；单次最多处理 40 个片段。已出过题的片段会自动跳过，可重复生成继续补充；模型未返回有效问题的片段会自动跳过，最终 Case 数可能少于预计数量"
         />
         <div v-if="generating || generateTask" class="generate-progress">
           <el-progress
@@ -429,13 +429,14 @@
           <el-input v-model="caseForm.query" type="textarea" :rows="3" placeholder="测试问题" />
         </el-form-item>
         <el-form-item label="相关文档" required>
+          <div class="muted-text small" style="margin-bottom: 6px; line-height: 1.6">
+            评测集绑定知识库「{{ docKbName || '未选择' }}」，仅可选该库文档，共 {{ docTotal }} 篇；
+            其他知识库的文档请为其单独创建评测集。
+          </div>
           <el-select
             v-model="caseForm.relevantDocumentIds"
             multiple
             filterable
-            remote
-            reserve-keyword
-            :remote-method="searchDocuments"
             :loading="docLoading"
             class="full-width"
             placeholder="按文件名搜索并选择相关文档"
@@ -499,13 +500,32 @@
           </div>
         </el-form-item>
         <el-form-item label="标准答案">
-          <el-input
-            v-model="caseForm.referenceAnswer"
-            type="textarea"
-            :rows="4"
-            placeholder="可选：用于生成层评测的标准答案，开启答案生成后必填"
-          />
-          <div class="chunk-hint">开启「生成层评测」后，系统将基于检索结果生成答案，并与该标准答案计算句子级覆盖率。</div>
+          <div class="reference-answer-field">
+            <div class="reference-answer-toolbar">
+              <span class="reference-answer-hint">
+                用于语义评分（事实正确性 / 上下文召回）与人工评分参照
+              </span>
+              <el-button
+                size="small"
+                text
+                type="primary"
+                :loading="referenceDrafting"
+                @click="generateReferenceDraft"
+              >
+                AI 生成
+              </el-button>
+            </div>
+            <el-input
+              v-model="caseForm.referenceAnswer"
+              type="textarea"
+              :rows="4"
+              placeholder="可点右侧「AI 生成」基于证据切片生成草稿，再人工校对"
+            />
+            <div class="chunk-hint">
+              草稿仅依据所选证据切片生成，不含引用编号；结果不会自动保存，仍需点击「保存」。
+              建议抽检后再用于语义评分，避免参考答案与模型答案同源导致指标虚高。
+            </div>
+          </div>
         </el-form-item>
         <el-form-item label="标签">
           <el-select
@@ -639,17 +659,6 @@
                 <el-radio value="off">强制关闭</el-radio>
               </el-radio-group>
             </el-form-item>
-            <el-form-item label="排除关键词">
-              <el-select
-                v-model="runForm.excludeKeywords"
-                multiple
-                filterable
-                allow-create
-                clearable
-                class="full-width"
-                placeholder="可手动输入，回车添加"
-              />
-            </el-form-item>
           </el-form>
         </div>
 
@@ -659,8 +668,21 @@
             <el-form-item label="答案生成">
               <el-switch v-model="runForm.enableAnswerGeneration" />
               <span class="muted-text small" style="margin-left: 8px">
-                检索后调用 LLM 生成答案，并与标准答案计算覆盖率
+                检索后调用 LLM 生成答案，用于人工评分底稿与 RAGAS 语义评分
               </span>
+            </el-form-item>
+            <el-form-item label="系统级拒答">
+              <el-switch v-model="runForm.enableRefusal" />
+              <span class="muted-text small" style="margin-left: 8px">
+                检索证据不足时不调用 LLM，直接返回拒答文案（阈值读取参数管理 retrieval.refusal*）
+              </span>
+            </el-form-item>
+            <el-form-item v-if="runForm.enableRefusal">
+              <el-alert type="info" :closable="false" show-icon>
+                <template #title>
+                  负样本（tags 含 no-answer）用于计算拒答准确率，正样本被拒答计入误拒率。
+                </template>
+              </el-alert>
             </el-form-item>
             <el-form-item v-if="runForm.enableAnswerGeneration">
               <el-alert type="warning" :closable="false" show-icon>
@@ -999,6 +1021,9 @@ const confirmGenerate = async () => {
       questionsPerChunk: generateForm.questionsPerChunk
     })
     pollGenerateTask(res.taskId)
+    if (res.notice) {
+      ElMessage.info(res.notice)
+    }
   } catch {
     // 错误提示已由请求拦截器统一处理
   } finally {
@@ -1038,7 +1063,11 @@ const caseForm = reactive<{
 
 const docOptions = ref<Array<{ id: number; fileName: string }>>([])
 const docLoading = ref(false)
-/** 已选文档名快照：远程搜索会覆盖 docOptions，需单独记住已选文档的名称 */
+/** 当前评测集所属知识库的文档总数（仅该库文档可作为相关文档） */
+const docTotal = ref(0)
+/** 当前评测集所属知识库名称，用于下拉框下方提示 */
+const docKbName = ref('')
+/** 已选文档名快照：重新加载列表时用于回显不在列表内的历史文档 */
 const docNameMap = reactive(new Map<number, string>())
 /** 切片按文档懒加载：只缓存已请求过的文档，避免每次改文档都全量重拉 */
 const chunkCache = reactive(
@@ -1066,7 +1095,7 @@ const chunkDocuments = computed(() =>
   }))
 )
 
-/** 勾选文档时记下文件名，避免远程搜索结果刷新后已选文档失去名称 */
+/** 勾选文档时记下文件名，重新加载列表后用于回显已选文档 */
 function rememberSelectedDocNames(ids: number[]) {
   ids.forEach((id) => {
     const name = docOptions.value.find((doc) => doc.id === id)?.fileName
@@ -1197,19 +1226,69 @@ function applySelectedChunks(ids: number[]) {
   caseForm.relevantChunkIds = ids
 }
 
-const searchDocuments = async (keyword: string) => {
+/**
+ * 加载该评测集所属知识库的文档列表。
+ *
+ * <p>评测集绑定单一知识库，跨库文档后端校验不通过，因此这里只列本库文档。
+ * 原实现为 remote 远程搜索 + 50 条分页：打开下拉框但未输入关键字时不会触发远程查询，
+ * 编辑场景下只能看到该 Case 已关联的少数文档，表现为“下拉框只有三条”。</p>
+ */
+const loadCaseDocuments = async () => {
   if (!detail.value) return
+  const kbId = detail.value.kbId
+  docKbName.value = kbOptions.value.find((kb) => kb.id === kbId)?.name ?? ''
   docLoading.value = true
   try {
-    const res = await knowledgeManagementApi.getList({
-      kbId: detail.value.kbId,
-      pageNum: 1,
-      pageSize: 50,
-      fileName: keyword || undefined
+    const res = await knowledgeManagementApi.getList({ kbId, pageNum: 1, pageSize: 500 })
+    // 后端分页返回有 .records；全量返回本身就是数组，两种都兼容
+    const list = Array.isArray(res) ? res : (res.records ?? [])
+    docTotal.value = Array.isArray(res) ? list.length : (res.total ?? list.length)
+    const merged = new Map<number, { id: number; fileName: string }>()
+    list.forEach((doc) => merged.set(doc.id, { id: doc.id, fileName: doc.fileName }))
+    // 保留历史已选文档，避免重新加载后已选项只剩裸 ID
+    caseForm.relevantDocumentIds.forEach((id) => {
+      if (!merged.has(id)) {
+        merged.set(id, { id, fileName: docNameMap.get(id) ?? `文档 #${id}` })
+      }
     })
-    docOptions.value = res.records.map((d) => ({ id: d.id, fileName: d.fileName }))
+    docOptions.value = Array.from(merged.values())
+  } catch {
+    ElMessage.error('文档列表加载失败，请检查该知识库的访问权限')
   } finally {
     docLoading.value = false
+  }
+}
+
+/** AI 生成标准答案草稿：只依赖证据切片，结果需人工校对后再保存 */
+const referenceDrafting = ref(false)
+const generateReferenceDraft = async () => {
+  if (!detail.value) return
+  const query = caseForm.query.trim()
+  if (!query) {
+    ElMessage.warning('请先填写问题，再生成标准答案')
+    return
+  }
+  if (!caseForm.relevantChunkIds.length && !caseForm.relevantDocumentIds.length) {
+    ElMessage.warning('请先选择证据切片或相关文档，AI 生成需要依据')
+    return
+  }
+  if (caseForm.tags.includes('no-answer')) {
+    ElMessage.warning('负样本（no-answer）不应填写标准答案，已阻止生成')
+    return
+  }
+  referenceDrafting.value = true
+  try {
+    const res = await evalApi.generateReferenceDraft(detail.value.id, {
+      query,
+      relevantChunkIds: caseForm.relevantChunkIds,
+      relevantDocumentIds: caseForm.relevantDocumentIds
+    })
+    caseForm.referenceAnswer = res.answer
+    ElMessage.success('草稿已填入，请人工校对后保存')
+  } catch (e: any) {
+    ElMessage.error(e?.message || '标准答案生成失败，请稍后重试')
+  } finally {
+    referenceDrafting.value = false
   }
 }
 
@@ -1228,9 +1307,9 @@ const openCaseDialog = (row?: EvalCaseVO) => {
   chunkCache.clear()
   chunkLoadingIds.value = []
   caseDialogVisible.value = true
-  if (!row) {
-    searchDocuments('')
-  } else if (row.relevantDocumentIds.length) {
+  // 无论新建还是编辑，都重新拉取该知识库完整文档列表，保证可选项齐全
+  void loadCaseDocuments()
+  if (row && row.relevantDocumentIds.length) {
     // 编辑时需要回显证据切片归属，异步加载其关联文档切片
     void loadAllChunkDocs()
   }
@@ -1389,7 +1468,7 @@ const runForm = reactive({
   topN: 10,
   rewriteMode: 'follow' as 'follow' | 'on' | 'off',
   enableAnswerGeneration: false,
-  excludeKeywords: [] as string[]
+  enableRefusal: false
 })
 
 /** 读取参数管理的当前生效值，用于"跟随"语义与默认值 */
@@ -1449,7 +1528,7 @@ const confirmCreateRun = async () => {
       topN: runForm.enableRerank ? runForm.topN : undefined,
       enableRewrite: resolveRewrite(),
       enableAnswerGeneration: runForm.enableAnswerGeneration,
-      excludeKeywords: runForm.excludeKeywords
+      enableRefusal: runForm.enableRefusal
     })
     ElMessage.success('运行已创建')
     showCreateRun.value = false
@@ -1748,4 +1827,10 @@ onMounted(async () => {
 }
 
 .full-width { width: 100%; }
+</style>
+
+<style scoped>
+.reference-answer-field { width: 100%; }
+.reference-answer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.reference-answer-hint { font-size: 12px; color: #64748b; }
 </style>

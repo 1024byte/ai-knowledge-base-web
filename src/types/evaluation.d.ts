@@ -97,7 +97,8 @@ export interface EvalRunCreateRequest {
   enableRewrite: boolean
   /** 是否启用生成层评测：检索后调用 LLM 生成答案并计算答案覆盖率 */
   enableAnswerGeneration?: boolean
-  excludeKeywords?: string[]
+  /** 是否启用系统级拒答判定（证据不足时直接拒答） */
+  enableRefusal?: boolean
 }
 
 /** Run 配置快照 */
@@ -117,7 +118,8 @@ export interface EvalRunConfig {
   enableRewrite: boolean
   /** 是否启用生成层评测 */
   enableAnswerGeneration?: boolean
-  excludeKeywords: string[]
+  /** 是否启用系统级拒答判定 */
+  enableRefusal?: boolean
 }
 
 /** 汇总指标（仅统计成功 Case；K 固定 1/3/5/10，NDCG 只有 @10） */
@@ -141,10 +143,18 @@ export interface EvalMetricsSummary {
   contentNdcg?: Record<string, number> | null
   chunkAnnotatedCount?: number
   documentLevelCount?: number
-  /** 生成层评测：平均答案覆盖率，仅统计开启答案生成且有标准答案的 Case */
-  answerRecall?: number | null
-  /** 生成层评测：参与答案质量统计的 Case 数 */
-  answerEvaluatedCount?: number | null
+  /** 拒答评估：负样本 Case 数（tags 含 no-answer） */
+  negativeCaseCount?: number | null
+  /** 拒答评估：负样本中被正确拒答的 Case 数 */
+  negativeRefusedCount?: number | null
+  /** 拒答评估：正样本中被误拒的 Case 数 */
+  falseRefusalCount?: number | null
+  /** 拒答准确率 = 负样本正确拒答数 / 负样本数 */
+  refusalAccuracy?: number | null
+  /** 误拒率 = 正样本误拒数 / 正样本数 */
+  falseRefusalRate?: number | null
+  /** 拒答评估：参与统计的样本数 */
+  refusalEvaluatedCount?: number | null
   avgMs: number
   p50Ms: number
   p95Ms: number
@@ -152,15 +162,12 @@ export interface EvalMetricsSummary {
   stageAvgMs?: Record<string, number> | null
   stageP50Ms?: Record<string, number> | null
   stageP95Ms?: Record<string, number> | null
-  rewriteAppliedRate: number
   /** 实际发生有效改写的成功 Case 占比；旧版本运行为 null */
   rewriteEffectiveRate: number | null
   /** LLM 改写回退到原查询的成功 Case 占比；旧版本运行为 null */
   rewriteFallbackRate: number | null
   /** 改写路径分布；旧版本运行为 null */
   rewritePathDistribution: Record<string, number> | null
-  /** 改写策略分布；旧版本运行为 null */
-  rewriteStrategyDistribution: Record<string, number> | null
   successCount: number
   failedCount: number
 }
@@ -240,7 +247,7 @@ export interface EvalRunCaseVO {
   tags: string[]
   relevantDocumentIds: number[]
   relevantChunkIds?: number[]
-  hitLevel?: 'DOCUMENT' | 'CHUNK'
+  hitLevel?: 'DOCUMENT' | 'CHUNK' | 'NEGATIVE'
   hit: boolean
   firstHitRank: number | null
   hitAtK: Record<string, boolean>
@@ -260,8 +267,12 @@ export interface EvalRunCaseVO {
   contentRecallAt5?: number | null
   contentNdcgAt10?: number | null
   contentMrr?: number | null
-  /** 生成层评测：答案对标准答案的覆盖率，未启用为 null */
-  answerRecall?: number | null
+  /** 是否触发系统级拒答 */
+  refused?: boolean | null
+  /** 拒答原因：NO_RESULT / TOO_FEW_EVIDENCE / LOW_RERANK_SCORE / LOW_VECTOR_SCORE */
+  refusalReason?: string | null
+  /** 是否为负样本 Case（tags 含 no-answer） */
+  negative?: boolean
   totalMs: number | null
   /** 分阶段耗时：改写 / 向量召回 / 关键词召回 / 重排，未启用为 null */
   rewriteMs?: number | null
@@ -281,8 +292,6 @@ export interface EvalRunCaseDetailVO extends EvalRunCaseVO {
   referenceAnswer: string | null
   /** 生成层评测：模型生成的答案 */
   generatedAnswer: string | null
-  /** 生成层评测：答案覆盖率 */
-  answerRecall: number | null
   resultSnapshot: RecallTestResult | null
 }
 
@@ -323,6 +332,56 @@ export interface EvalBaselineRequest {
   remark?: string
   tags?: string[]
   isDefault?: boolean
+}
+
+/** 生成标准答案草稿请求：优先使用证据切片，未选切片时退化为关联文档 */
+export interface EvalReferenceDraftRequest {
+  query: string
+  relevantChunkIds?: number[]
+  relevantDocumentIds?: number[]
+}
+
+/** 语义评分指标均值 */
+export interface EvalSemanticMetricAvg {
+  key: string
+  label: string
+  avg: number | null
+  count: number
+}
+
+/** 语义评分基线差异 */
+export interface EvalSemanticMetricDiff {
+  key: string
+  label: string
+  current: number | null
+  baseline: number | null
+  diff: number | null
+}
+
+export type EvalSemanticState = 'NONE' | 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELED'
+
+/** 语义评分结果（RAGAS 侧车，独立观察指标，不参与加权总分） */
+export interface EvalSemanticResultVO {
+  enabled: boolean
+  taskId?: number | null
+  state: EvalSemanticState
+  totalCases?: number
+  processedCases?: number
+  scoredCases?: number
+  skippedCases?: number
+  failedCases?: number
+  coverage?: number | null
+  judgeModel?: string | null
+  judgeVersion?: string | null
+  promptHash?: string | null
+  ragasVersion?: string | null
+  errorMessage?: string | null
+  metrics: EvalSemanticMetricAvg[]
+  baselineMetrics: EvalSemanticMetricDiff[]
+  comparable?: boolean | null
+  compareHint?: string | null
+  createdAt?: string | null
+  finishedAt?: string | null
 }
 
 /** 单指标对比差异 */

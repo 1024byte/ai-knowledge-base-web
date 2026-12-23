@@ -24,7 +24,7 @@ const toSources = (segments: SourceSegment[]): string[] =>
 const SESSION_STORAGE_KEY = 'knowledge_base_session_id'
 const SCOPE_STORAGE_KEY = 'chat_scope_kb_id'
 
-/** 读取持久化的问答范围；null 表示全部可见知识库 */
+/** 读取持久化的问答范围；null 表示尚未选定知识库（不发起检索） */
 const readScopeKbId = (): number | null => {
   const raw = localStorage.getItem(SCOPE_STORAGE_KEY)
   if (!raw) return null
@@ -39,7 +39,7 @@ export function useChat() {
   const searchResults = ref<SearchResult[]>([])
   const sessionId = ref('')
   const sessions = ref<SessionInfo[]>([])
-  /** 当前问答范围：null = 全部可见知识库 */
+  /** 当前问答范围：单库检索，null = 暂无可选知识库（不可提问） */
   const scopeKbId = ref<number | null>(readScopeKbId())
   const kbOptions = ref<KnowledgeBaseOption[]>([])
 
@@ -93,11 +93,10 @@ export function useChat() {
       if (sessions.value.length > 0) {
         const target = sessions.value.find((s) => s.sessionId === targetSessionId)
         const targetKbId = target?.kbId ?? null
-        // 所选知识库已不可见时回退为全部，避免下拉出现无匹配项
-        const selectable = targetKbId == null
-          || kbOptions.value.length === 0
-          || kbOptions.value.some((k) => k.id === targetKbId)
-        setScopeKbId(selectable ? targetKbId : null)
+        // 会话记录的库仍可检索时恢复；否则保留当前范围，避免下拉出现无匹配项
+        if (targetKbId != null && kbOptions.value.some((k) => k.id === targetKbId)) {
+          setScopeKbId(targetKbId)
+        }
       }
     } catch (error) {
       console.error('[Chat] 切换会话失败:', error)
@@ -105,7 +104,7 @@ export function useChat() {
     }
   }
 
-  /** 切换问答范围；null 表示全部可见知识库 */
+  /** 切换问答范围（单库）；null 表示暂无可用知识库 */
   const setScopeKbId = (kbId: number | null) => {
     scopeKbId.value = kbId
     if (kbId == null) {
@@ -115,16 +114,22 @@ export function useChat() {
     }
   }
 
-  /** 加载可选知识库；已选范围若不再可选（删除/停用/权限回收）则回退为全部 */
+  /**
+   * 加载可选知识库，并把问答范围收敛为单个知识库：
+   * 优先沿用上次选择，其次回退到第一个可选知识库；无任何可选库时置空（不可提问）。
+   */
   const loadKbOptions = async () => {
     try {
       kbOptions.value = await knowledgeBaseApi.getSelectable()
-      if (scopeKbId.value != null && !kbOptions.value.some((k) => k.id === scopeKbId.value)) {
-        setScopeKbId(null)
+      const current = scopeKbId.value
+      if (current != null && kbOptions.value.some((k) => k.id === current)) {
+        return
       }
+      setScopeKbId(kbOptions.value.length > 0 ? kbOptions.value[0].id : null)
     } catch (error) {
       console.error('[Chat] 加载知识库范围失败:', error)
       kbOptions.value = []
+      setScopeKbId(null)
     }
   }
 
@@ -226,12 +231,17 @@ export function useChat() {
   }
 
   const sendMessage = async (question: string) => {
+    // 单库检索：未选定知识库时不发起提问，避免退化为全库检索
+    const kbId = scopeKbId.value
+    if (kbId == null) {
+      console.warn('[Chat] 未选定检索知识库，已忽略本次提问')
+      return
+    }
+
     ensureSessionId()
 
     // 本轮问答使用的范围：仅在发送时读取，切换范围只影响后续提问
-    const kbId = scopeKbId.value
-
-    console.log('[Chat] 发送问题:', question.substring(0, 50), '范围:', kbId ?? '全部知识库')
+    console.log('[Chat] 发送问题:', question.substring(0, 50), '范围: kbId=', kbId)
 
     messages.value.push({
       id: Date.now(),

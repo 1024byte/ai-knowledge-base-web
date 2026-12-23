@@ -37,6 +37,8 @@
             <el-dropdown-menu>
               <el-dropdown-item command="json">导出 JSON</el-dropdown-item>
               <el-dropdown-item command="csv">导出 CSV</el-dropdown-item>
+              <el-dropdown-item command="review" divided>导出评分底稿（Top5）</el-dropdown-item>
+              <el-dropdown-item command="review10">导出评分底稿（Top10 · 多跳/对比）</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -161,12 +163,6 @@
         </el-col>
         <el-col :xs="12" :sm="4">
           <div class="metric-card metric-card--stats">
-            <div class="metric-label">改写执行率</div>
-            <div class="metric-value-median">{{ formatPercent(run.metricsSummary.rewriteAppliedRate) }}</div>
-          </div>
-        </el-col>
-        <el-col :xs="12" :sm="4">
-          <div class="metric-card metric-card--stats">
             <div class="metric-label">成功 Case</div>
             <div class="metric-value-median good">{{ run.metricsSummary.successCount }}</div>
           </div>
@@ -179,14 +175,109 @@
             </div>
           </div>
         </el-col>
-        <el-col v-if="run.metricsSummary.answerRecall != null" :xs="12" :sm="4">
+        <el-col v-if="run.metricsSummary.refusalAccuracy != null" :xs="12" :sm="4">
           <div class="metric-card metric-card--stats">
-            <div class="metric-label">答案覆盖率</div>
-            <div class="metric-value-median">{{ formatPercent(run.metricsSummary.answerRecall) }}</div>
-            <div class="metric-sub">{{ run.metricsSummary.answerEvaluatedCount ?? 0 }} 个 Case 参与统计</div>
+            <div class="metric-label">拒答准确率</div>
+            <div class="metric-value-median">{{ formatPercent(run.metricsSummary.refusalAccuracy) }}</div>
+            <div class="metric-sub">
+              {{ run.metricsSummary.negativeRefusedCount ?? 0 }}/{{ run.metricsSummary.negativeCaseCount ?? 0 }} 负样本
+            </div>
+          </div>
+        </el-col>
+        <el-col v-if="run.metricsSummary.falseRefusalRate != null" :xs="12" :sm="4">
+          <div class="metric-card metric-card--stats">
+            <div class="metric-label">误拒率</div>
+            <div class="metric-value-median" :class="(run.metricsSummary.falseRefusalCount ?? 0) > 0 ? 'bad' : ''">
+              {{ formatPercent(run.metricsSummary.falseRefusalRate) }}
+            </div>
+            <div class="metric-sub">{{ run.metricsSummary.falseRefusalCount ?? 0 }} 个正样本被拒答</div>
           </div>
         </el-col>
       </el-row>
+
+      <!-- 语义评分（RAGAS）：独立观察指标，不参与加权总分 -->
+      <section class="section-card semantic-section">
+        <div class="semantic-heading">
+          <div class="rewrite-analysis-heading">
+            <h3 class="section-title">语义评分（RAGAS）</h3>
+            <span class="section-note">独立观察指标，不参与整体结论；判官版本变化后分数不可比</span>
+          </div>
+          <div class="semantic-actions">
+            <el-tag v-if="semantic.state !== 'NONE'" size="small" :type="semanticTagType">
+              {{ semanticStateLabel }}
+            </el-tag>
+            <el-button
+              v-if="canRunSemantic"
+              type="primary"
+              size="small"
+              :loading="semanticSubmitting"
+              @click="startSemantic"
+            >
+              {{ semantic.state === 'NONE' ? '运行语义评分' : '重新评分' }}
+            </el-button>
+            <el-button v-if="isSemanticRunning" size="small" @click="cancelSemantic">取消</el-button>
+          </div>
+        </div>
+
+        <el-alert
+          v-if="!semantic.enabled"
+          type="info"
+          :closable="false"
+          show-icon
+          title="语义评分未开启"
+          description="需在参数管理中开启 eval.semantic.enabled，并启动 eval-semantic 侧车（默认 http://127.0.0.1:8100）"
+        />
+
+        <template v-else-if="semantic.state === 'PENDING' || semantic.state === 'RUNNING'">
+          <el-progress :percentage="semanticProgress" :stroke-width="10" />
+          <div class="semantic-meta">
+            已处理 {{ semantic.processedCases ?? 0 }} / {{ semantic.totalCases ?? 0 }}，
+            成功 {{ semantic.scoredCases ?? 0 }}，失败 {{ semantic.failedCases ?? 0 }}
+          </div>
+        </template>
+
+        <el-alert
+          v-else-if="semantic.state === 'FAILED' || semantic.state === 'CANCELED'"
+          :type="semantic.state === 'FAILED' ? 'error' : 'warning'"
+          :closable="false"
+          show-icon
+          :title="semantic.errorMessage || (semantic.state === 'CANCELED' ? '语义评分已取消' : '语义评分失败')"
+          description="已落库的分数保留；排查判官配置后可重新评分"
+        />
+
+        <template v-else-if="semantic.state === 'SUCCESS'">
+          <div class="semantic-metrics">
+            <div v-for="m in semantic.metrics" :key="m.key" class="semantic-metric">
+              <div class="metric-label">{{ m.label }}</div>
+              <div class="semantic-value">{{ formatNumber(m.avg, 3) }}</div>
+              <div class="metric-sub">{{ m.count }} 条 Case</div>
+            </div>
+          </div>
+          <div class="semantic-meta">
+            覆盖率 {{ formatPercent(semantic.coverage) }}
+            （{{ semantic.scoredCases ?? 0 }}/{{ semantic.totalCases ?? 0 }}）
+            <span v-if="semantic.judgeVersion"> · 判官 {{ semantic.judgeVersion }}</span>
+            <span v-if="semantic.ragasVersion"> · RAGAS {{ semantic.ragasVersion }}</span>
+            <span v-if="semantic.promptHash"> · 提示词 {{ semantic.promptHash }}</span>
+          </div>
+          <div v-if="semantic.baselineMetrics.length" class="semantic-baseline">
+            <span class="semantic-baseline-title">较基线</span>
+            <span
+              v-for="d in semantic.baselineMetrics"
+              :key="d.key"
+              class="semantic-diff"
+              :class="semanticDiffClass(d.diff)"
+            >
+              {{ d.label }} {{ (d.diff ?? 0) > 0 ? '+' : '' }}{{ formatNumber(d.diff, 3) }}
+            </span>
+          </div>
+          <div v-else-if="semantic.compareHint" class="semantic-meta">{{ semantic.compareHint }}</div>
+        </template>
+
+        <div v-else class="semantic-meta">
+          尚未执行。语义评分要求：运行成功、开启答案生成、Case 有标准答案，且答案未因证据不足被拒答。
+        </div>
+      </section>
 
       <!-- 证据规模分组：区分单证据与多证据 Case，避免跨片段难度被整体均值掩盖 -->
       <section v-if="evidenceGroups.length" class="section-card evidence-section">
@@ -259,19 +350,6 @@
             <div v-for="item in pathDistributionRows" :key="item.key" class="distribution-row">
               <span class="distribution-label">{{ rewritePathLabel(item.key) }}</span>
               <div class="distribution-track">
-                <div class="distribution-fill" :style="{ width: percentWidth(item.value) }" />
-              </div>
-              <span class="distribution-value">{{ formatPercent(item.value) }}</span>
-            </div>
-          </template>
-          <span v-else class="muted-text">历史运行未记录</span>
-        </div>
-        <div class="distribution-panel">
-          <div class="distribution-title">路由策略分布</div>
-          <template v-if="strategyDistributionRows.length">
-            <div v-for="item in strategyDistributionRows" :key="item.key" class="distribution-row">
-              <span class="distribution-label">{{ rewriteStrategyLabel(item.key) }}</span>
-              <div class="distribution-track distribution-track--strategy">
                 <div class="distribution-fill" :style="{ width: percentWidth(item.value) }" />
               </div>
               <span class="distribution-value">{{ formatPercent(item.value) }}</span>
@@ -496,8 +574,8 @@
                 <div v-if="caseDetails[row.id]?.generatedAnswer || caseDetails[row.id]?.referenceAnswer" class="answer-quality-section">
                   <div class="expand-head">
                     <h4>答案质量</h4>
-                    <span v-if="caseDetails[row.id]?.answerRecall != null" class="answer-recall-badge">
-                      覆盖率 {{ formatPercent(caseDetails[row.id]?.answerRecall) }}
+                    <span v-if="caseDetails[row.id]?.refused" class="answer-recall-badge">
+                      已拒答 · {{ caseDetails[row.id]?.refusalReason }}
                     </span>
                   </div>
                   <div class="answer-compare-grid">
@@ -608,7 +686,11 @@
           <template #default="{ row }">
             <div class="query-cell">
               <span>{{ row.query }}</span>
-              <div v-if="row.tags?.length" class="query-tags">
+              <div v-if="row.tags?.length || row.negative || row.refused" class="query-tags">
+                <el-tag v-if="row.negative" size="small" type="warning" effect="plain">负样本</el-tag>
+                <el-tag v-if="row.refused" size="small" type="danger" effect="plain">
+                  已拒答{{ row.refusalReason ? ` · ${row.refusalReason}` : '' }}
+                </el-tag>
                 <el-tag v-for="t in row.tags" :key="t" size="small" effect="plain" type="info">{{ t }}</el-tag>
               </div>
             </div>
@@ -742,7 +824,8 @@ import type {
   EvalRunCaseDetailVO,
   EvalRunCaseVO,
   EvalRunDetailVO,
-  EvalRunState
+  EvalRunState,
+  EvalSemanticResultVO
 } from '@/types/evaluation'
 import { renderMarkdown } from '@/utils/markdown'
 
@@ -766,8 +849,7 @@ const run = ref<EvalRunDetailVO>({
     strategy: 'hybrid',
     topK: 10,
     enableRerank: false,
-    enableRewrite: true,
-    excludeKeywords: []
+    enableRewrite: true
   },
   paramSnapshot: {},
   metricsSummary: null,
@@ -785,6 +867,98 @@ const filterOnlyMissed = ref(false)
 const filterOnlyFailed = ref(false)
 /** 诊断视图：展示切片级精确匹配等辅助列 */
 const showDiagnostic = ref(false)
+
+// ---------- 语义评分（RAGAS 侧车） ----------
+const semantic = ref<EvalSemanticResultVO>({
+  enabled: false,
+  state: 'NONE',
+  metrics: [],
+  baselineMetrics: []
+})
+const semanticSubmitting = ref(false)
+let semanticTimer: ReturnType<typeof setInterval> | null = null
+
+const isSemanticRunning = computed(
+  () => semantic.value.state === 'PENDING' || semantic.value.state === 'RUNNING'
+)
+const canRunSemantic = computed(
+  () => semantic.value.enabled && run.value.state === 'SUCCESS' && !isSemanticRunning.value
+)
+const semanticProgress = computed(() => {
+  const total = semantic.value.totalCases ?? 0
+  if (!total) return 0
+  return Math.min(100, Math.round(((semantic.value.processedCases ?? 0) / total) * 100))
+})
+const semanticTagType = computed(() => {
+  switch (semantic.value.state) {
+    case 'SUCCESS': return 'success'
+    case 'FAILED': return 'danger'
+    case 'CANCELED': return 'warning'
+    case 'RUNNING': return 'primary'
+    default: return 'info'
+  }
+})
+const semanticStateLabel = computed(() => {
+  const labels: Record<string, string> = {
+    NONE: '未执行',
+    PENDING: '排队中',
+    RUNNING: '评分中',
+    SUCCESS: '已完成',
+    FAILED: '失败',
+    CANCELED: '已取消'
+  }
+  return labels[semantic.value.state] ?? semantic.value.state
+})
+/** 语义分数方向统一为「越高越好」，2 个百分点内视为噪声 */
+const semanticDiffClass = (diff: number | null) => {
+  if (diff == null || Math.abs(diff) < 0.02) return 'is-flat'
+  return diff > 0 ? 'is-better' : 'is-worse'
+}
+
+const stopSemanticPolling = () => {
+  if (semanticTimer) {
+    clearInterval(semanticTimer)
+    semanticTimer = null
+  }
+}
+const startSemanticPolling = () => {
+  if (semanticTimer) return
+  semanticTimer = setInterval(async () => {
+    await fetchSemantic()
+    if (!isSemanticRunning.value) stopSemanticPolling()
+  }, 3000)
+}
+async function fetchSemantic() {
+  try {
+    semantic.value = await evalApi.getSemantic(runId)
+  } catch {
+    return
+  }
+  if (isSemanticRunning.value) startSemanticPolling()
+}
+async function startSemantic() {
+  semanticSubmitting.value = true
+  try {
+    await evalApi.startSemantic(runId)
+    ElMessage.success('语义评分任务已提交')
+    await fetchSemantic()
+    startSemanticPolling()
+  } catch {
+    // 错误提示由 axios 拦截器统一弹出，这里不再重复提示
+  } finally {
+    semanticSubmitting.value = false
+  }
+}
+async function cancelSemantic() {
+  if (!semantic.value.taskId) return
+  try {
+    await evalApi.cancelSemanticTask(semantic.value.taskId)
+    ElMessage.success('已取消语义评分')
+    await fetchSemantic()
+  } catch {
+    // 错误提示由 axios 拦截器统一弹出，这里不再重复提示
+  }
+}
 
 /** 已展开全文的召回片段，key = runCaseId-chunkId */
 const expandedRecallKeys = ref<Set<string>>(new Set())
@@ -872,8 +1046,12 @@ async function cancelRun() {
   await refreshCases()
 }
 
-async function handleExport(format: 'json' | 'csv') {
-  await evalApi.exportRun(runId, format)
+async function handleExport(command: 'json' | 'csv' | 'review' | 'review10') {
+  if (command === 'review10') {
+    await evalApi.exportRun(runId, 'review', 10)
+    return
+  }
+  await evalApi.exportRun(runId, command)
 }
 
 function goRecallTest() {
@@ -1040,9 +1218,6 @@ const toDistributionRows = (distribution: Record<string, number> | null | undefi
 const pathDistributionRows = computed(() =>
   toDistributionRows(run.value.metricsSummary?.rewritePathDistribution)
 )
-const strategyDistributionRows = computed(() =>
-  toDistributionRows(run.value.metricsSummary?.rewriteStrategyDistribution)
-)
 /** 阶段耗时表：各阶段平均 / P50 / P95 + 其它剩余开销 */
 const stageRows = computed(() => {
   const m = run.value.metricsSummary
@@ -1204,6 +1379,7 @@ const pretty = (o: unknown) => JSON.stringify(o, null, 2)
 onMounted(async () => {
   await fetchRun()
   await fetchCases()
+  await fetchSemantic()
   if (run.value.state === 'RUNNING') {
     let tick = 0
     pollTimer = setInterval(async () => {
@@ -1223,6 +1399,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
+  stopSemanticPolling()
 })
 </script>
 
@@ -1975,4 +2152,19 @@ onBeforeUnmount(() => {
     &.is-content-hit { color: #d97706; }
   }
 }
+</style>
+
+<style scoped lang="scss">
+.semantic-section { margin-top: 16px; }
+.semantic-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.semantic-actions { display: flex; align-items: center; gap: 8px; }
+.semantic-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 14px 0 10px; }
+.semantic-metric { padding: 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
+.semantic-value { margin-top: 6px; font-size: 22px; font-weight: 600; color: #0f172a; }
+.semantic-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; font-size: 12px; color: #64748b; }
+.semantic-baseline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; }
+.semantic-baseline-title { font-weight: 600; color: #475569; }
+.semantic-diff { padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; white-space: nowrap; }
+.semantic-diff.is-better { background: #ecfdf5; color: #047857; }
+.semantic-diff.is-worse { background: #fef2f2; color: #b91c1c; }
 </style>

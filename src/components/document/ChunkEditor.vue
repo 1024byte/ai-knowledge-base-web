@@ -11,10 +11,26 @@
     <div v-loading="loading" class="chunk-editor">
       <div class="chunk-editor-header">
         <span class="chunk-count">共 <strong>{{ chunks.length }}</strong> 个切片</span>
-        <el-button type="primary" link @click="addChunk">
-          <el-icon :size="16"><Plus /></el-icon>
-          新增切片
-        </el-button>
+        <div class="chunk-editor-actions">
+          <el-button-group size="small">
+            <el-button
+              :type="viewMode === 'edit' ? 'primary' : 'default'"
+              @click="viewMode = 'edit'"
+            >
+              编辑
+            </el-button>
+            <el-button
+              :type="viewMode === 'preview' ? 'primary' : 'default'"
+              @click="viewMode = 'preview'"
+            >
+              预览
+            </el-button>
+          </el-button-group>
+          <el-button type="primary" link @click="addChunk">
+            <el-icon :size="16"><Plus /></el-icon>
+            新增切片
+          </el-button>
+        </div>
       </div>
 
       <div v-if="chunks.length === 0 && !loading" class="chunk-empty">
@@ -37,12 +53,18 @@
           </div>
 
           <el-input
+            v-if="viewMode === 'edit'"
             :model-value="chunk.text"
             type="textarea"
             :rows="5"
             resize="vertical"
             @update:model-value="(val: string) => updateChunkText(i, val)"
           />
+
+          <div v-else class="chunk-md chunk-preview">
+            <div v-if="chunk.text && chunk.text.trim()" v-html="renderMarkdown(chunk.text)"></div>
+            <span v-else class="chunk-preview-empty">暂无内容</span>
+          </div>
 
           <div class="chunk-footer">
             <el-button
@@ -85,6 +107,7 @@ import { ref, reactive } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { knowledgeManagementApi } from '@/api/knowledge-management'
+import { renderMarkdown } from '@/utils/markdown'
 import type { ChunkItem, ChunksPreviewResponse } from '@/types/knowledge-management'
 
 const props = defineProps<{
@@ -101,6 +124,8 @@ const emit = defineEmits<{
 const loading = ref(false)
 const saving = ref(false)
 const chunks = ref<ChunkItem[]>([])
+/** 切片文本展示方式：编辑模式可改文本，预览模式按 Markdown 渲染 */
+const viewMode = ref<'edit' | 'preview'>('preview')
 
 const preview = reactive<ChunksPreviewResponse>({
   documentId: 0,
@@ -111,6 +136,7 @@ const preview = reactive<ChunksPreviewResponse>({
 
 const loadChunks = async () => {
   loading.value = true
+  viewMode.value = 'preview'
   try {
     const data = await knowledgeManagementApi.getChunks(props.documentId)
     preview.documentId = data.documentId
@@ -160,6 +186,8 @@ const addChunk = () => {
     contextPrefix: '',
     metadata: {}
   })
+  // 新增切片需要输入文本，自动切到编辑模式
+  viewMode.value = 'edit'
 }
 
 const doSave = (confirm: boolean) => {
@@ -242,6 +270,75 @@ const handleSave = async () => {
 .chunk-count {
   font-size: 14px;
   color: #64748b;
+}
+
+.chunk-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chunk-preview {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  background: #fafbfc;
+}
+
+.chunk-preview-empty {
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+/* 预览内容由 v-html 生成，无 scoped 属性，需用 :deep 命中子元素 */
+.chunk-md {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #334155;
+  word-break: break-word;
+
+  :deep(p) { margin: 0 0 6px; }
+  :deep(ul), :deep(ol) { margin: 2px 0 6px; padding-left: 20px; }
+  :deep(li) { margin: 2px 0; }
+  :deep(h1), :deep(h2), :deep(h3), :deep(h4), :deep(h5), :deep(h6) {
+    margin: 8px 0 6px;
+    font-size: 14px;
+    color: #1e293b;
+  }
+  :deep(blockquote) {
+    margin: 6px 0;
+    padding: 4px 10px;
+    border-left: 3px solid #cbd5e1;
+    background: #f8fafc;
+    color: #64748b;
+  }
+  :deep(pre) {
+    margin: 6px 0;
+    padding: 8px 10px;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 4px;
+    overflow-x: auto;
+  }
+  :deep(pre code) {
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+  }
+  :deep(code) {
+    padding: 1px 4px;
+    background: #f1f5f9;
+    border-radius: 3px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+  }
+  :deep(table) { border-collapse: collapse; margin: 6px 0; }
+  :deep(th), :deep(td) { border: 1px solid #e2e8f0; padding: 3px 8px; }
+  :deep(a) { color: #2563eb; }
+  :deep(hr) { border: none; border-top: 1px solid #e2e8f0; margin: 8px 0; }
 }
 
 .chunk-empty {

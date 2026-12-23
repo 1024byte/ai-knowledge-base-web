@@ -20,6 +20,20 @@ export interface KnowledgeDocument {
   updatedAt: string
 }
 
+export interface KnowledgeDocumentUploadResult {
+  id: number
+  title: string
+  knowledgeBase: string
+  fileName: string
+  fileType: string
+  fileSize: number
+  parseStatus: 'unparsed' | 'parsing' | 'parsed' | 'failed'
+  vectorStatus: 'unvectorized' | 'vectorizing' | 'vectorized' | 'partial_failed' | 'all_failed'
+  createdAt: string
+  /** true 表示该知识库内已存在相同文件，本次未创建新记录 */
+  duplicated: boolean
+}
+
 export interface KnowledgeDocumentQuery {
   kbId?: number
   pageNum?: number

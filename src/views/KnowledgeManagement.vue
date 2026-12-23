@@ -68,6 +68,8 @@
       <el-table
         :data="tableData"
         style="width: 100%"
+        height="100%"
+        :row-class-name="rowClassName"
         @selection-change="handleSelectionChange"
         v-loading="loading"
         stripe
@@ -178,7 +180,7 @@
 
         <el-table-column prop="createdAt" label="创建时间" width="170" align="center" />
 
-        <el-table-column label="操作" width="230" fixed="right" align="center">
+        <el-table-column label="操作" width="190" fixed="right" align="center">
           <template #default="{ row }">
             <div class="action-btns">
               <el-tooltip :content="parseTooltip(row)" placement="top">
@@ -215,20 +217,6 @@
                   @click="canEdit(row) && handleEdit(row)"
                 >
                   <el-icon :size="16"><Edit /></el-icon>
-                </span>
-              </el-tooltip>
-              <el-tooltip :content="previewTooltip(row)" placement="top">
-                <span
-                  class="action-btn preview-btn"
-                  :class="{ 'is-disabled': !canPreview(row) }"
-                  @click="canPreview(row) && handlePreview(row)"
-                >
-                  <el-icon :size="16"><View /></el-icon>
-                </span>
-              </el-tooltip>
-              <el-tooltip content="下载" placement="top">
-                <span class="action-btn download-btn" @click="handleDownload(row)">
-                  <el-icon :size="16"><Download /></el-icon>
                 </span>
               </el-tooltip>
               <el-tooltip content="删除" placement="top">
@@ -324,11 +312,6 @@
       :chunk-count="editChunkCount"
       @saved="onContentSaved"
     />
-
-    <DocumentPreview
-      v-model:visible="previewVisible"
-      :document-id="previewDocumentId"
-    />
   </div>
 </template>
 
@@ -342,8 +325,6 @@ import {
   MagicStick,
   Scissor,
   Edit,
-  View,
-  Download,
   Connection,
   Document,
   Picture,
@@ -353,7 +334,6 @@ import { knowledgeManagementApi } from '@/api/knowledge-management'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
 import ChunkEditor from '@/components/document/ChunkEditor.vue'
 import DocumentEdit from '@/components/document/DocumentEdit.vue'
-import DocumentPreview from '@/components/document/DocumentPreview.vue'
 import type { KnowledgeDocument } from '@/types/knowledge-management'
 import type { KnowledgeBaseItem } from '@/types/knowledge-base'
 
@@ -369,9 +349,21 @@ const chunkEditorVectorized = ref(false)
 const editVisible = ref(false)
 const editDocumentId = ref(0)
 const editChunkCount = ref(0)
-const previewVisible = ref(false)
-const previewDocumentId = ref(0)
 const tableData = ref<KnowledgeDocument[]>([])
+const highlightId = ref<number | null>(null)
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
+
+const highlightRow = (id: number) => {
+  highlightId.value = id
+  if (highlightTimer) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => {
+    highlightId.value = null
+    highlightTimer = null
+  }, 4000)
+}
+
+const rowClassName = ({ row }: { row: KnowledgeDocument }) =>
+  row.id === highlightId.value ? 'row-highlight' : ''
 const selectedIds = ref<number[]>([])
 const total = ref(0)
 const knowledgeBases = ref<KnowledgeBaseItem[]>([])
@@ -545,9 +537,14 @@ const handleUploadSubmit = async () => {
     formData.append('kbId', String(uploadForm.kbId))
     formData.append('title', uploadForm.title)
 
-    await knowledgeManagementApi.upload(formData)
-    ElMessage.success('上传成功')
+    const result = await knowledgeManagementApi.upload(formData)
     uploadDialogVisible.value = false
+    if (result.duplicated) {
+      ElMessage.warning(`该文件已存在于本知识库：${result.title}，无需重复上传`)
+      highlightRow(result.id)
+    } else {
+      ElMessage.success('上传成功')
+    }
     fetchData()
   } catch {
     // 错误提示已由请求拦截器统一处理
@@ -771,25 +768,6 @@ const onContentSaved = () => {
   fetchData()
 }
 
-const canPreview = (row: KnowledgeDocument): boolean => {
-  return row.parseStatus === 'parsed'
-}
-
-const previewTooltip = (row: KnowledgeDocument): string => {
-  if (row.parseStatus !== 'parsed') return '请先完成解析'
-  return '预览'
-}
-
-const handlePreview = (row: KnowledgeDocument) => {
-  previewDocumentId.value = row.id
-  previewVisible.value = true
-}
-
-const handleDownload = (row: KnowledgeDocument) => {
-  const url = knowledgeManagementApi.download(row.id)
-  window.open(url, '_blank')
-}
-
 const handleDelete = async (row: KnowledgeDocument) => {
   try {
     await ElMessageBox.confirm(`确定要删除文档「${row.title}」吗？删除后切片、向量与文件将一并清除，不可恢复。`, '删除确认', {
@@ -879,6 +857,7 @@ onMounted(async () => {
 onUnmounted(() => {
   pollTimers.forEach((timer) => clearTimeout(timer))
   pollTimers.clear()
+  if (highlightTimer) clearTimeout(highlightTimer)
 })
 </script>
 
@@ -953,6 +932,7 @@ onUnmounted(() => {
 
 .table-wrapper {
   flex: 1;
+  min-height: 0;
   background: #ffffff;
   border-radius: 8px;
   overflow: hidden;
@@ -972,6 +952,11 @@ onUnmounted(() => {
 
   :deep(.el-table__row:hover > td) {
     background: #f8fafc !important;
+  }
+
+  :deep(.el-table__row.row-highlight > td) {
+    background: #fef3c7 !important;
+    transition: background 0.3s;
   }
 }
 
@@ -1061,22 +1046,6 @@ onUnmounted(() => {
 }
 
 .vectorize-btn.is-disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-  pointer-events: none;
-}
-
-.download-btn:hover {
-  color: #10b981;
-  background: #ecfdf5;
-}
-
-.preview-btn:hover {
-  color: #3b82f6;
-  background: #eff6ff;
-}
-
-.preview-btn.is-disabled {
   cursor: not-allowed;
   opacity: 0.4;
   pointer-events: none;

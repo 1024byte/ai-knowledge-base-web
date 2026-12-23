@@ -64,8 +64,6 @@ export interface RecallTestRequest {
   topN?: number
   /** Rerank 挂载阶段，仅 hybrid 生效，默认 fuse_rerank */
   rerankStage?: RerankStage
-  /** 排除关键词（与生产链路阶段2 一致） */
-  excludeKeywords?: string[]
   /** 是否启用查询改写：不传 = 跟随参数管理 queryRewrite.enabled；true/false 仅覆盖本次测试 */
   enableRewrite?: boolean
   /** 是否返回父块视图（召回测试前端固定开启，评测链路不传） */
@@ -143,8 +141,6 @@ export interface RecallTestResult {  /** 回显测试问题（原始 query） */
   rewriteConfidence: number
   /** 改写产生的子查询（仅展示，本次未展开检索） */
   rewriteSubQueries: string[]
-  /** 改写生效的排除关键词 */
-  rewriteExcludeKeywords: string[]
   /** 本次检索策略 */
   strategy: RetrievalStrategy
   /** 总耗时（毫秒，含改写耗时） */

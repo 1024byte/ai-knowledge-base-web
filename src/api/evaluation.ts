@@ -6,6 +6,7 @@ import type {
   EvalBaselineRequest,
   EvalBaselineVO,
   EvalCaseRequest,
+  EvalReferenceDraftRequest,
   EvalComparisonVO,
   EvalDatasetDetailVO,
   EvalDatasetQuery,
@@ -18,7 +19,8 @@ import type {
   EvalRunCreateRequest,
   EvalRunDetailVO,
   EvalRunQuery,
-  EvalRunVO
+  EvalRunVO,
+  EvalSemanticResultVO
 } from '@/types/evaluation'
 
 const BASE = '/evaluation'
@@ -77,12 +79,19 @@ export const evalApi = {
   deleteCase: (datasetId: number, caseId: number): Promise<null> =>
     apiClient.delete(`${BASE}/datasets/${datasetId}/cases/${caseId}`),
 
+  /** 基于证据切片生成标准答案草稿：只返回文本，不落库，需用户校对后保存 */
+  generateReferenceDraft: (
+    datasetId: number,
+    data: EvalReferenceDraftRequest
+  ): Promise<{ answer: string }> =>
+    apiClient.post(`${BASE}/datasets/${datasetId}/cases/reference-draft`, data),
+
   /** 提交生成任务，立即返回 taskId；生成过程在后台执行，需轮询 getGenerateTask */
   generateCases: (datasetId: number, data: {
     documentIds?: number[]
     chunksPerDoc?: number
     questionsPerChunk?: number
-  }): Promise<{ taskId: number }> =>
+  }): Promise<{ taskId: number; notice?: string }> =>
     apiClient.post(`${BASE}/datasets/${datasetId}/cases/generate`, data),
 
   getGenerateTask: (taskId: number): Promise<EvalGenerateTaskVO> =>
@@ -90,6 +99,18 @@ export const evalApi = {
 
   cancelGenerateTask: (taskId: number): Promise<null> =>
     apiClient.post(`${BASE}/generate-tasks/${taskId}/cancel`),
+
+  // ---------- 语义评分（RAGAS 侧车，独立观察指标） ----------
+  /** 查询最近一次语义评分任务与结果；无任务时 state=NONE */
+  getSemantic: (runId: number): Promise<EvalSemanticResultVO> =>
+    apiClient.get(`${BASE}/runs/${runId}/semantic`),
+
+  /** 触发语义评分，后台异步执行，需轮询 getSemantic */
+  startSemantic: (runId: number): Promise<{ taskId: number }> =>
+    apiClient.post(`${BASE}/runs/${runId}/semantic`),
+
+  cancelSemanticTask: (taskId: number): Promise<null> =>
+    apiClient.post(`${BASE}/semantic-tasks/${taskId}/cancel`),
 
   importCases: (datasetId: number, file: File): Promise<{ imported: number; failed: number; message?: string }> => {
     const formData = new FormData()
@@ -124,8 +145,9 @@ export const evalApi = {
   getRunCaseDetail: (id: number, caseId: number): Promise<EvalRunCaseDetailVO> =>
     apiClient.get(`${BASE}/runs/${id}/cases/${caseId}`),
 
-  exportRun: (id: number, format: 'json' | 'csv') =>
-    download(`${BASE}/runs/${id}/export?format=${format}`, `evaluation-run-${id}.${format}`),
+  exportRun: (id: number, format: 'json' | 'csv' | 'review', topN?: number) =>
+    download(`${BASE}/runs/${id}/export?format=${format}${topN ? `&topN=${topN}` : ''}`,
+      `evaluation-run-${id}.${format === 'review' ? 'xlsx' : format}`),
 
   // ---------- 基线 ----------
   createBaseline: (runId: number, data: EvalBaselineRequest): Promise<EvalBaselineVO> =>

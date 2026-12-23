@@ -3,18 +3,15 @@
     <aside class="control-panel">
       <div class="panel-header">
         <h2 class="panel-title">召回测试</h2>
-        <p class="panel-subtitle">配置检索范围与策略，验证知识片段召回命中效果</p>
+        <p class="panel-subtitle">选择知识库与检索策略，验证知识片段召回命中效果</p>
       </div>
 
       <div class="panel-body">
         <div class="form-section">
-          <div class="form-section-label">测试范围</div>
+          <div class="form-section-label">测试范围（单库）</div>
           <el-select
-            v-model="selectedKbs"
+            v-model="selectedKbId"
             class="full-width"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
             filterable
             :loading="kbLoading"
             placeholder="选择知识库"
@@ -28,7 +25,7 @@
           </el-select>
 
           <el-select
-            v-if="selectedKbs.length"
+            v-if="selectedKbId"
             v-model="selectedDocs"
             class="full-width"
             multiple
@@ -429,18 +426,6 @@
           <span v-if="rewriteMs != null">耗时 {{ rewriteMs }}ms</span>
           <span>{{ rewritePathLabel }}</span>
         </div>
-        <div v-if="rewriteExcludeKeywords.length" class="rewrite-meta">
-          <span>改写排除词</span>
-          <el-tag
-            v-for="kw in rewriteExcludeKeywords"
-            :key="kw"
-            size="small"
-            type="warning"
-            effect="plain"
-          >
-            {{ kw }}
-          </el-tag>
-        </div>
         <div v-if="rewriteSubQueries.length" class="rewrite-meta">
           <span>子查询</span>
           <el-tag
@@ -656,7 +641,7 @@ import { renderMarkdown } from '@/utils/markdown'
 
 const query = ref('')
 const searchedQuery = ref('')
-const selectedKbs = ref<number[]>([])
+const selectedKbId = ref<number | null>(null)
 const selectedDocs = ref<number[]>([])
 const strategy = ref<RetrievalStrategy>('hybrid')
 const topK = ref(5)
@@ -680,7 +665,6 @@ const rewriteMs = ref<number | null>(null)
 const rewritePath = ref<RewritePath>('NONE')
 const rewriteConfidence = ref(0)
 const rewriteSubQueries = ref<string[]>([])
-const rewriteExcludeKeywords = ref<string[]>([])
 const activeTab = ref('final')
 const elapsed = ref('--')
 const vectorMs = ref<number | null>(null)
@@ -744,27 +728,32 @@ const loadKnowledgeBases = async () => {
   kbLoading.value = true
   try {
     knowledgeBases.value = await knowledgeBaseApi.getList()
+    // 单库测试：默认选中第一个可选库，已选库失效时同样回退
+    if (selectedKbId.value == null || !knowledgeBases.value.some((kb) => kb.id === selectedKbId.value)) {
+      selectedKbId.value = knowledgeBases.value.length > 0 ? knowledgeBases.value[0].id : null
+    }
   } catch {
     knowledgeBases.value = []
+    selectedKbId.value = null
   } finally {
     kbLoading.value = false
   }
 }
 
 const loadDocuments = async () => {
-  if (!selectedKbs.value.length) {
+  if (selectedKbId.value == null) {
     documents.value = []
     selectedDocs.value = []
     return
   }
   docLoading.value = true
   try {
-    const pages = await Promise.all(
-      selectedKbs.value.map((kbId) =>
-        knowledgeManagementApi.getList({ kbId, pageNum: 1, pageSize: 100 })
-      )
-    )
-    documents.value = pages.flatMap((page) => page.records)
+    const page = await knowledgeManagementApi.getList({
+      kbId: selectedKbId.value,
+      pageNum: 1,
+      pageSize: 100
+    })
+    documents.value = page.records
   } catch {
     documents.value = []
   } finally {
@@ -774,7 +763,7 @@ const loadDocuments = async () => {
   }
 }
 
-watch(selectedKbs, () => {
+watch(selectedKbId, () => {
   loadDocuments()
 })
 
@@ -1139,11 +1128,15 @@ const rankShiftTag = (item: RecallResultItem): { text: string; type: 'success' |
 
 const handleStart = async () => {
   if (searching.value) return
+  if (selectedKbId.value == null) {
+    ElMessage.warning('请先选择测试知识库')
+    return
+  }
   searching.value = true
   try {
     const payload: RecallTestRequest = {
       query: query.value,
-      kbIds: selectedKbs.value,
+      kbIds: [selectedKbId.value],
       documentIds: selectedDocs.value,
       strategy: strategy.value,
       topK: topK.value,
@@ -1192,7 +1185,6 @@ const handleStart = async () => {
     rewritePath.value = data.rewritePath || 'NONE'
     rewriteConfidence.value = data.rewriteConfidence ?? 0
     rewriteSubQueries.value = data.rewriteSubQueries ?? []
-    rewriteExcludeKeywords.value = data.rewriteExcludeKeywords ?? []
     searchedQuery.value = rewrittenQuery.value
     hasSearched.value = true
     elapsed.value = `${data.totalMs}ms`

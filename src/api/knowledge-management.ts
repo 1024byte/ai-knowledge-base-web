@@ -1,5 +1,5 @@
 import apiClient from './index'
-import type { KnowledgeDocument, KnowledgeDocumentQuery, KnowledgeDocumentPageResult, ChunksPreviewResponse, BatchChunkResult, DocumentContentResponse, SaveDocumentContentRequest, SaveChunksRequest } from '@/types/knowledge-management'
+import type { KnowledgeDocument, KnowledgeDocumentQuery, KnowledgeDocumentPageResult, KnowledgeDocumentUploadResult, ChunksPreviewResponse, BatchChunkResult, DocumentContentResponse, SaveDocumentContentRequest, SaveChunksRequest } from '@/types/knowledge-management'
 
 export const knowledgeManagementApi = {
   getList: (params: KnowledgeDocumentQuery): Promise<KnowledgeDocumentPageResult> => {
@@ -10,7 +10,7 @@ export const knowledgeManagementApi = {
     return apiClient.get(`/knowledge-documents/${id}`)
   },
 
-  upload: (formData: FormData): Promise<KnowledgeDocument> => {
+  upload: (formData: FormData): Promise<KnowledgeDocumentUploadResult> => {
     return apiClient.post('/knowledge-documents/upload', formData, {
       headers: {
         'Content-Type': 'multipart/form-data'
