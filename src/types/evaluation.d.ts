@@ -16,6 +16,8 @@ export interface EvalDatasetVO {
   name: string
   description: string | null
   caseCount: number
+  /** 已人工确认、可参与跑批的 Case 数 */
+  reviewedCaseCount?: number
   lastRunAt: string | null
   lastRunState: EvalRunState | null
   createdAt: string
@@ -30,6 +32,10 @@ export interface EvalCaseVO {
   relevantChunkIds: number[]
   /** 标准答案，用于生成层评测 */
   referenceAnswer: string | null
+  /** 题型；空表示未分类 */
+  caseType?: string | null
+  /** 是否已人工确认；自动生成的 Case 为 false */
+  reviewed?: boolean
   relevantDocuments: Array<{ id: number; name: string }>
   tags: string[]
   sortOrder: number
@@ -55,8 +61,21 @@ export interface EvalCaseRequest {
   relevantChunkIds?: number[]
   /** 标准答案，用于生成层评测 */
   referenceAnswer?: string
+  /** 题型；空串表示清空 */
+  caseType?: string
   tags?: string[]
   sortOrder?: number
+}
+
+/** 生成任务中被跳过的片段明细 */
+export interface EvalSkippedChunkVO {
+  documentId: number
+  documentName: string
+  chunkId: number
+  chunkIndex: number
+  reason: string
+  /** 片段正文摘要，便于定位 */
+  preview: string
 }
 
 /** Case 自动生成任务（后台异步执行，前端轮询进度） */
@@ -71,11 +90,20 @@ export interface EvalGenerateTaskVO {
   skippedChunks: number
   totalDocs: number
   skippedDocs: number
+  /** 被跳过片段的明细，用于弹窗列出哪条被跳过及原因 */
+  skippedDetail: EvalSkippedChunkVO[]
   chunksPerDoc: number
   questionsPerChunk: number
+  /** 生成计划快照；旧任务为 null */
+  planConfig?: EvalGeneratePlanVO | null
   errorMessage: string | null
   createdAt: string | null
   finishedAt: string | null
+}
+
+/** 生成计划快照 */
+export interface EvalGeneratePlanVO {
+  answerPolicy?: { mode: 'ALL' | 'RATIO' | 'NONE'; ratio?: number }
 }
 
 /** Run 创建请求体（enableRewrite 已由前端展开为布尔值） */
@@ -168,8 +196,20 @@ export interface EvalMetricsSummary {
   rewriteFallbackRate: number | null
   /** 改写路径分布；旧版本运行为 null */
   rewritePathDistribution: Record<string, number> | null
+  /** 按题型聚合；旧版本运行为 null */
+  caseTypeMetrics?: Record<string, EvalCaseTypeMetrics> | null
   successCount: number
   failedCount: number
+}
+
+/** 单个题型的聚合指标 */
+export interface EvalCaseTypeMetrics {
+  caseCount: number
+  hitRate?: Record<string, number> | null
+  recall?: Record<string, number> | null
+  mrr?: number | null
+  ndcg?: Record<string, number> | null
+  avgMs?: number | null
 }
 
 /** Run 列表项 */
@@ -341,6 +381,11 @@ export interface EvalReferenceDraftRequest {
   relevantDocumentIds?: number[]
 }
 
+/** 反推问题草稿请求：以所选证据切片为唯一依据 */
+export interface EvalQueryDraftRequest {
+  relevantChunkIds: number[]
+}
+
 /** 语义评分指标均值 */
 export interface EvalSemanticMetricAvg {
   key: string
@@ -358,6 +403,16 @@ export interface EvalSemanticMetricDiff {
   diff: number | null
 }
 
+/** 语义评分逐 Case 分数 */
+export interface EvalSemanticCaseScore {
+  caseId: number
+  query?: string | null
+  /** 指标键 → 分数；未返回有效分数的指标不出现 */
+  scores: Record<string, number | null>
+  /** 该 Case 的失败原因 */
+  error?: string | null
+}
+
 export type EvalSemanticState = 'NONE' | 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELED'
 
 /** 语义评分结果（RAGAS 侧车，独立观察指标，不参与加权总分） */
@@ -370,6 +425,8 @@ export interface EvalSemanticResultVO {
   scoredCases?: number
   skippedCases?: number
   failedCases?: number
+  /** 因缺少标准答案被排除在语义均值之外的 Case 数 */
+  missingReferenceCases?: number | null
   coverage?: number | null
   judgeModel?: string | null
   judgeVersion?: string | null
@@ -377,6 +434,7 @@ export interface EvalSemanticResultVO {
   ragasVersion?: string | null
   errorMessage?: string | null
   metrics: EvalSemanticMetricAvg[]
+  cases: EvalSemanticCaseScore[]
   baselineMetrics: EvalSemanticMetricDiff[]
   comparable?: boolean | null
   compareHint?: string | null

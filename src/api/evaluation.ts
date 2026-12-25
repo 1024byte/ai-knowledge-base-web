@@ -7,6 +7,7 @@ import type {
   EvalBaselineVO,
   EvalCaseRequest,
   EvalReferenceDraftRequest,
+  EvalQueryDraftRequest,
   EvalComparisonVO,
   EvalDatasetDetailVO,
   EvalDatasetQuery,
@@ -79,6 +80,10 @@ export const evalApi = {
   deleteCase: (datasetId: number, caseId: number): Promise<null> =>
     apiClient.delete(`${BASE}/datasets/${datasetId}/cases/${caseId}`),
 
+  /** 批量确认自动生成的 Case，确认后才参与正式跑批 */
+  reviewCases: (datasetId: number, caseIds: number[]): Promise<{ reviewed: number }> =>
+    apiClient.post(`${BASE}/datasets/${datasetId}/cases/review`, { caseIds }),
+
   /** 基于证据切片生成标准答案草稿：只返回文本，不落库，需用户校对后保存 */
   generateReferenceDraft: (
     datasetId: number,
@@ -86,11 +91,19 @@ export const evalApi = {
   ): Promise<{ answer: string }> =>
     apiClient.post(`${BASE}/datasets/${datasetId}/cases/reference-draft`, data),
 
+  /** 基于证据切片反推问题草稿：只返回文本，不落库，需用户校对后保存 */
+  generateQueryDraft: (
+    datasetId: number,
+    data: EvalQueryDraftRequest
+  ): Promise<{ query: string }> =>
+    apiClient.post(`${BASE}/datasets/${datasetId}/cases/query-draft`, data),
+
   /** 提交生成任务，立即返回 taskId；生成过程在后台执行，需轮询 getGenerateTask */
   generateCases: (datasetId: number, data: {
     documentIds?: number[]
     chunksPerDoc?: number
     questionsPerChunk?: number
+    answerPolicy?: { mode: 'ALL' | 'RATIO' | 'NONE'; ratio?: number }
   }): Promise<{ taskId: number; notice?: string }> =>
     apiClient.post(`${BASE}/datasets/${datasetId}/cases/generate`, data),
 

@@ -28,6 +28,14 @@
         </div>
       </div>
       <div class="run-header-right">
+        <el-button @click="metricHelpVisible = true">
+          <el-icon><QuestionFilled /></el-icon>
+          <span>指标说明</span>
+        </el-button>
+        <el-button @click="caseDialogVisible = true">
+          <el-icon><Tickets /></el-icon>
+          <span>Case 明细</span>
+        </el-button>
         <el-dropdown @command="handleExport">
           <el-button>
             <el-icon><Download /></el-icon>
@@ -46,10 +54,6 @@
           <el-icon><InfoFilled /></el-icon>
           <span>{{ showSnapshot ? '隐藏' : '查看' }}配置快照</span>
         </el-button>
-        <el-button type="primary" plain :disabled="run.state === 'PENDING'" @click="goRecallTest">
-          <el-icon><Promotion /></el-icon>
-          <span>复现到召回测试</span>
-        </el-button>
         <el-button
           v-if="run.state === 'RUNNING'"
           type="warning"
@@ -61,6 +65,26 @@
         </el-button>
       </div>
     </div>
+
+    <!-- 指标说明：口径与后端 EvalMetricsCalculator 保持一致 -->
+    <el-dialog v-model="metricHelpVisible" title="指标计算方式" width="760px" append-to-body>
+      <div class="metric-help">
+        <div v-for="group in METRIC_HELP_GROUPS" :key="group.title" class="metric-help-group">
+          <div class="metric-help-group-head">
+            <span class="metric-help-group-title">{{ group.title }}</span>
+            <span v-if="group.desc" class="metric-help-group-desc">{{ group.desc }}</span>
+          </div>
+          <div v-for="item in group.items" :key="item.name" class="metric-help-item">
+            <div class="metric-help-name">
+              <span class="metric-help-name-text">{{ item.name }}</span>
+              <span v-if="item.en" class="metric-help-en">{{ item.en }}</span>
+            </div>
+            <div class="metric-help-calc">{{ item.calc }}</div>
+            <div v-if="item.note" class="metric-help-note">{{ item.note }}</div>
+          </div>
+        </div>
+      </div>
+    </el-dialog>
 
     <!-- 运行中进度条 -->
     <el-progress
@@ -106,7 +130,9 @@
       <el-row :gutter="16" class="metrics-grid">
         <el-col :xs="12" :sm="6">
           <div class="metric-card metric-card--primary">
-            <div class="metric-label">Hit Rate@5</div>
+            <el-tooltip :content="metricTip('hitRateAt5')" placement="top">
+              <div class="metric-label is-tip">Hit Rate@5</div>
+            </el-tooltip>
             <div class="metric-value-big">{{ formatPercent(primaryHitRate['5']) }}</div>
             <div class="metric-sub">
               {{ metricLevelLabel }} · Top-5 命中占比
@@ -118,21 +144,27 @@
         </el-col>
         <el-col :xs="12" :sm="6">
           <div class="metric-card">
-            <div class="metric-label">MRR</div>
+            <el-tooltip :content="metricTip('mrr')" placement="top">
+              <div class="metric-label is-tip">MRR</div>
+            </el-tooltip>
             <div class="metric-value-big">{{ primaryMrr.toFixed(2) }}</div>
             <div class="metric-sub">{{ metricLevelLabel }} · 平均倒数排名</div>
           </div>
         </el-col>
         <el-col :xs="12" :sm="6">
           <div class="metric-card">
-            <div class="metric-label">NDCG@10</div>
+            <el-tooltip :content="metricTip('ndcgAt10')" placement="top">
+              <div class="metric-label is-tip">NDCG@10</div>
+            </el-tooltip>
             <div class="metric-value-big">{{ (primaryNdcg['10'] ?? 0).toFixed(2) }}</div>
             <div class="metric-sub">{{ metricLevelLabel }} · 归一化折损累计增益</div>
           </div>
         </el-col>
         <el-col :xs="12" :sm="6">
           <div class="metric-card">
-            <div class="metric-label">Hit Rate@10</div>
+            <el-tooltip :content="metricTip('hitRateAt10')" placement="top">
+              <div class="metric-label is-tip">Hit Rate@10</div>
+            </el-tooltip>
             <div class="metric-value-big">{{ formatPercent(primaryHitRate['10']) }}</div>
             <div class="metric-sub">
               {{ metricLevelLabel }} · Top-10 命中占比
@@ -145,19 +177,25 @@
 
         <el-col :xs="12" :sm="4">
           <div class="metric-card metric-card--stats">
-            <div class="metric-label">平均耗时</div>
+            <el-tooltip :content="metricTip('avgMs')" placement="top">
+              <div class="metric-label is-tip">平均耗时</div>
+            </el-tooltip>
             <div class="metric-value-median">{{ run.metricsSummary.avgMs }} ms</div>
           </div>
         </el-col>
         <el-col :xs="12" :sm="4">
           <div class="metric-card metric-card--stats">
-            <div class="metric-label">P50 耗时</div>
+            <el-tooltip :content="metricTip('p50Ms')" placement="top">
+              <div class="metric-label is-tip">P50 耗时</div>
+            </el-tooltip>
             <div class="metric-value-median">{{ run.metricsSummary.p50Ms }} ms</div>
           </div>
         </el-col>
         <el-col :xs="12" :sm="4">
           <div class="metric-card metric-card--stats">
-            <div class="metric-label">P95 耗时</div>
+            <el-tooltip :content="metricTip('p95Ms')" placement="top">
+              <div class="metric-label is-tip">P95 耗时</div>
+            </el-tooltip>
             <div class="metric-value-median">{{ run.metricsSummary.p95Ms }} ms</div>
           </div>
         </el-col>
@@ -177,7 +215,9 @@
         </el-col>
         <el-col v-if="run.metricsSummary.refusalAccuracy != null" :xs="12" :sm="4">
           <div class="metric-card metric-card--stats">
-            <div class="metric-label">拒答准确率</div>
+            <el-tooltip :content="metricTip('refusalAccuracy')" placement="top">
+              <div class="metric-label is-tip">拒答准确率</div>
+            </el-tooltip>
             <div class="metric-value-median">{{ formatPercent(run.metricsSummary.refusalAccuracy) }}</div>
             <div class="metric-sub">
               {{ run.metricsSummary.negativeRefusedCount ?? 0 }}/{{ run.metricsSummary.negativeCaseCount ?? 0 }} 负样本
@@ -186,7 +226,9 @@
         </el-col>
         <el-col v-if="run.metricsSummary.falseRefusalRate != null" :xs="12" :sm="4">
           <div class="metric-card metric-card--stats">
-            <div class="metric-label">误拒率</div>
+            <el-tooltip :content="metricTip('falseRefusalRate')" placement="top">
+              <div class="metric-label is-tip">误拒率</div>
+            </el-tooltip>
             <div class="metric-value-median" :class="(run.metricsSummary.falseRefusalCount ?? 0) > 0 ? 'bad' : ''">
               {{ formatPercent(run.metricsSummary.falseRefusalRate) }}
             </div>
@@ -194,6 +236,33 @@
           </div>
         </el-col>
       </el-row>
+
+      <!-- 题型分项：同一运行内按题型拆分文档级指标 -->
+      <section v-if="caseTypeRows.length" class="section-card">
+        <h3 class="section-title">题型分项</h3>
+        <p class="section-note">
+          按题型分别统计文档级指标；未设置题型的 Case 归入「未分类」。负样本只计入拒答统计，不出现在此表。
+        </p>
+        <el-table :data="caseTypeRows" stripe size="default" class="k-table">
+          <el-table-column prop="label" label="题型" min-width="160" />
+          <el-table-column prop="count" label="Case 数" width="100" align="center" />
+          <el-table-column label="Hit@5" width="100" align="center">
+            <template #default="{ row }">{{ formatPercent(row.hit5) }}</template>
+          </el-table-column>
+          <el-table-column label="Recall@5" width="110" align="center">
+            <template #default="{ row }">{{ formatPercent(row.recall5) }}</template>
+          </el-table-column>
+          <el-table-column label="MRR" width="90" align="center">
+            <template #default="{ row }">{{ row.mrr == null ? '-' : row.mrr.toFixed(2) }}</template>
+          </el-table-column>
+          <el-table-column label="NDCG@10" width="110" align="center">
+            <template #default="{ row }">{{ row.ndcg10 == null ? '-' : row.ndcg10.toFixed(2) }}</template>
+          </el-table-column>
+          <el-table-column label="平均耗时" width="120" align="center">
+            <template #default="{ row }">{{ row.avgMs == null ? '-' : row.avgMs + ' ms' }}</template>
+          </el-table-column>
+        </el-table>
+      </section>
 
       <!-- 语义评分（RAGAS）：独立观察指标，不参与加权总分 -->
       <section class="section-card semantic-section">
@@ -248,7 +317,12 @@
         <template v-else-if="semantic.state === 'SUCCESS'">
           <div class="semantic-metrics">
             <div v-for="m in semantic.metrics" :key="m.key" class="semantic-metric">
-              <div class="metric-label">{{ m.label }}</div>
+              <el-tooltip :content="metricTip(m.key)" placement="top">
+                <div class="metric-label semantic-metric-label is-tip">
+                  <span>{{ m.label }}</span>
+                  <span class="semantic-metric-en">{{ metricEn(m.key) }}</span>
+                </div>
+              </el-tooltip>
               <div class="semantic-value">{{ formatNumber(m.avg, 3) }}</div>
               <div class="metric-sub">{{ m.count }} 条 Case</div>
             </div>
@@ -256,6 +330,9 @@
           <div class="semantic-meta">
             覆盖率 {{ formatPercent(semantic.coverage) }}
             （{{ semantic.scoredCases ?? 0 }}/{{ semantic.totalCases ?? 0 }}）
+            <span v-if="semantic.missingReferenceCases">
+              · 已排除 {{ semantic.missingReferenceCases }} 条无标准答案 Case（未计入均值）
+            </span>
             <span v-if="semantic.judgeVersion"> · 判官 {{ semantic.judgeVersion }}</span>
             <span v-if="semantic.ragasVersion"> · RAGAS {{ semantic.ragasVersion }}</span>
             <span v-if="semantic.promptHash"> · 提示词 {{ semantic.promptHash }}</span>
@@ -272,6 +349,53 @@
             </span>
           </div>
           <div v-else-if="semantic.compareHint" class="semantic-meta">{{ semantic.compareHint }}</div>
+
+          <!-- 逐条明细：弹窗展示，前端分页 -->
+          <div v-if="semantic.cases?.length" class="semantic-cases">
+            <el-button size="small" @click="openSemanticCases">
+              查看逐条分数（{{ semantic.cases.length }} 条）
+            </el-button>
+
+            <el-dialog v-model="semanticCasesVisible" title="语义评分逐条明细" width="960px" append-to-body>
+              <div class="semantic-case-list">
+                <div
+                  v-for="c in pagedSemanticCases"
+                  :key="c.caseId"
+                  class="semantic-case-item"
+                  :class="{ 'is-error': !!c.error }"
+                >
+                  <div class="semantic-case-head">
+                    <span class="semantic-case-id">#{{ c.caseId }}</span>
+                    <span class="semantic-case-question">{{ c.query || '（无问题文本）' }}</span>
+                  </div>
+                  <div class="semantic-case-scores">
+                    <div v-for="m in semantic.metrics" :key="m.key" class="semantic-case-score">
+                      <div class="semantic-case-score-label">
+                        <span>{{ m.label }}</span>
+                        <span class="semantic-metric-en">{{ metricEn(m.key) }}</span>
+                      </div>
+                      <div
+                        class="semantic-score semantic-case-score-value"
+                        :class="semanticScoreClass(c.scores?.[m.key])"
+                      >
+                        {{ formatNumber(c.scores?.[m.key], 3) }}
+                      </div>
+                    </div>
+                  </div>
+                  <div v-if="c.error" class="semantic-case-error-line">{{ c.error }}</div>
+                </div>
+              </div>
+              <div class="semantic-cases-pager">
+                <el-pagination
+                  v-model:current-page="semanticCasePage"
+                  :page-size="SEMANTIC_CASE_PAGE_SIZE"
+                  :total="semantic.cases.length"
+                  layout="total, prev, pager, next"
+                  background
+                />
+              </div>
+            </el-dialog>
+          </div>
         </template>
 
         <div v-else class="semantic-meta">
@@ -402,16 +526,36 @@
           <el-table-column prop="k" label="K" width="80" align="center">
             <template #default="{ row }"><strong>@{{ row.k }}</strong></template>
           </el-table-column>
-          <el-table-column label="Hit Rate" width="160" align="center">
+          <el-table-column width="160" align="center">
+            <template #header>
+              <el-tooltip :content="metricTip('hitRate')" placement="top">
+                <span class="th-hint">Hit Rate</span>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">{{ formatPercent(row.hitRate) }}</template>
           </el-table-column>
-          <el-table-column label="Recall" width="160" align="center">
+          <el-table-column width="160" align="center">
+            <template #header>
+              <el-tooltip :content="metricTip('recall')" placement="top">
+                <span class="th-hint">Recall</span>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">{{ formatPercent(row.recall) }}</template>
           </el-table-column>
-          <el-table-column label="Precision" width="160" align="center">
+          <el-table-column width="160" align="center">
+            <template #header>
+              <el-tooltip :content="metricTip('precision')" placement="top">
+                <span class="th-hint">Precision</span>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">{{ formatPercent(row.precision) }}</template>
           </el-table-column>
-          <el-table-column label="NDCG" width="160" align="center">
+          <el-table-column width="160" align="center">
+            <template #header>
+              <el-tooltip :content="metricTip('ndcg')" placement="top">
+                <span class="th-hint">NDCG</span>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">{{ row.ndcg }}</template>
           </el-table-column>
         </el-table>
@@ -484,13 +628,18 @@
       </section>
     </template>
 
-    <!-- Case 明细 -->
-    <section class="section-card">
-      <div class="section-title-row">
-        <h3 class="section-title">Case 明细（{{ cases.length }} / {{ run.totalCases }}）</h3>
+    <!-- Case 明细：收进弹窗，避免页面上 Case 一多就要长距离滚动 -->
+    <el-dialog
+      v-model="caseDialogVisible"
+      :title="`Case 明细（${filteredCases.length} / ${run.totalCases}）`"
+      width="1280px"
+      top="5vh"
+      append-to-body
+    >
+      <div class="case-dialog-toolbar">
         <div class="case-filters">
-          <el-switch v-model="filterOnlyMissed" active-text="只看未命中" />
-          <el-switch v-model="filterOnlyFailed" active-text="只看失败" />
+          <el-switch v-model="filterOnlyMissed" active-text="只看未命中" @change="casePage = 1" />
+          <el-switch v-model="filterOnlyFailed" active-text="只看失败" @change="casePage = 1" />
           <el-tooltip content="开启后额外显示文档级、切片级等口径的命中结果，用于归因" placement="top">
             <span class="switch-hint">
               <el-switch v-model="showDiagnostic" active-text="诊断视图" />
@@ -505,10 +654,10 @@
       </p>
 
       <el-table
-        :data="filteredCases"
+        :data="pagedCases"
         stripe
         class="cases-table"
-        max-height="calc(100vh - 300px)"
+        max-height="calc(100vh - 340px)"
         @expand-change="onExpandChange"
       >
         <el-table-column type="expand">
@@ -799,13 +948,22 @@
           </template>
         </el-table-column>
       </el-table>
-    </section>
+      <div class="case-pagination">
+        <el-pagination
+          v-model:current-page="casePage"
+          :page-size="CASE_PAGE_SIZE"
+          :total="filteredCases.length"
+          layout="total, prev, pager, next"
+          background
+        />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowLeft,
@@ -813,8 +971,9 @@ import {
   Download,
   InfoFilled,
   Loading,
-  Promotion,
+  QuestionFilled,
   Select,
+  Tickets,
   VideoPause,
   WarningFilled
 } from '@element-plus/icons-vue'
@@ -828,9 +987,9 @@ import type {
   EvalSemanticResultVO
 } from '@/types/evaluation'
 import { renderMarkdown } from '@/utils/markdown'
+import { caseTypeLabel } from '@/utils/evalCaseType'
 
 const route = useRoute()
-const router = useRouter()
 
 const runId = Number(route.params.id)
 const run = ref<EvalRunDetailVO>({
@@ -863,19 +1022,38 @@ const cases = ref<EvalRunCaseVO[]>([])
 const caseDetails = ref<Record<number, EvalRunCaseDetailVO | null>>({})
 const caseLoadingIds = ref<Set<number>>(new Set())
 const showSnapshot = ref(false)
+/** 指标说明弹窗：集中展示每个指标的计算方式 */
+const metricHelpVisible = ref(false)
 const filterOnlyMissed = ref(false)
 const filterOnlyFailed = ref(false)
 /** 诊断视图：展示切片级精确匹配等辅助列 */
 const showDiagnostic = ref(false)
+/** Case 明细弹窗：默认收起，避免整页被大量 Case 拉长 */
+const caseDialogVisible = ref(false)
+const casePage = ref(1)
+const CASE_PAGE_SIZE = 20
 
 // ---------- 语义评分（RAGAS 侧车） ----------
 const semantic = ref<EvalSemanticResultVO>({
   enabled: false,
   state: 'NONE',
   metrics: [],
+  cases: [],
   baselineMetrics: []
 })
 const semanticSubmitting = ref(false)
+const semanticCasesVisible = ref(false)
+const semanticCasePage = ref(1)
+const SEMANTIC_CASE_PAGE_SIZE = 20
+const pagedSemanticCases = computed(() => {
+  const list = semantic.value.cases ?? []
+  const start = (semanticCasePage.value - 1) * SEMANTIC_CASE_PAGE_SIZE
+  return list.slice(start, start + SEMANTIC_CASE_PAGE_SIZE)
+})
+const openSemanticCases = () => {
+  semanticCasePage.value = 1
+  semanticCasesVisible.value = true
+}
 let semanticTimer: ReturnType<typeof setInterval> | null = null
 
 const isSemanticRunning = computed(
@@ -1054,10 +1232,6 @@ async function handleExport(command: 'json' | 'csv' | 'review' | 'review10') {
   await evalApi.exportRun(runId, command)
 }
 
-function goRecallTest() {
-  router.push({ path: '/recall-test', query: { fromRun: runId } })
-}
-
 // ---------- computed ----------
 const progressPercent = computed(() => {
   if (!run.value.totalCases) return 0
@@ -1160,6 +1334,26 @@ const kRows = computed(() => {
     ndcg: k === 10 ? (ndcg['10'] ?? 0).toFixed(2) : '-'
   }))
 })
+/** 题型分项表：按 Case 数倒序，未分类固定排在最后 */
+const caseTypeRows = computed(() => {
+  const metrics = run.value.metricsSummary?.caseTypeMetrics
+  if (!metrics) return []
+  return Object.entries(metrics)
+    .map(([type, m]) => ({
+      type,
+      label: caseTypeLabel(type),
+      count: m.caseCount ?? 0,
+      hit5: m.hitRate?.['5'] ?? null,
+      recall5: m.recall?.['5'] ?? null,
+      mrr: m.mrr ?? null,
+      ndcg10: m.ndcg?.['10'] ?? null,
+      avgMs: m.avgMs ?? null
+    }))
+    .sort((a, b) =>
+      a.type === 'UNCLASSIFIED' ? 1 : b.type === 'UNCLASSIFIED' ? -1 : b.count - a.count
+    )
+})
+
 /** 口径诊断表：文档级 / 切片级 / 内容级并列对照 */
 const levelRows = computed(() => {
   const m = run.value.metricsSummary
@@ -1270,6 +1464,19 @@ const filteredCases = computed(() => {
     return true
   })
 })
+/** 弹窗内分页：数据已一次性取回，这里只做前端切片 */
+const pagedCases = computed(() => {
+  const start = (casePage.value - 1) * CASE_PAGE_SIZE
+  return filteredCases.value.slice(start, start + CASE_PAGE_SIZE)
+})
+// 筛选或刷新导致总数变少时，把页码收回到最后一页，避免停留在空白页
+watch(
+  () => filteredCases.value.length,
+  (len) => {
+    const maxPage = Math.max(1, Math.ceil(len / CASE_PAGE_SIZE))
+    if (casePage.value > maxPage) casePage.value = maxPage
+  }
+)
 
 // ---------- helpers ----------
 /** 该 Case 是否有内容级数据（老运行无 content_* 字段） */
@@ -1336,6 +1543,170 @@ const formatTime = (iso: string | null | undefined) =>
   iso ? iso.replace('T', ' ').slice(0, 16) : '-'
 const formatScore = (v: number | null | undefined) =>
   v == null ? '-' : Math.abs(v) >= 1 ? v.toFixed(3) : v.toFixed(4)
+const semanticScoreClass = (v: number | null | undefined) => {
+  if (v == null) return 'is-empty'
+  if (v === 0) return 'is-zero'
+  if (v < 0.5) return 'is-low'
+  return ''
+}
+// 指标中文名下方标注对应英文名，便于对照 RAGAS 官方指标
+const SEMANTIC_METRIC_EN: Record<string, string> = {
+  faithfulness: 'Faithfulness',
+  answer_relevancy: 'Answer Relevancy',
+  factual_correctness: 'Factual Correctness',
+  context_precision: 'Context Precision',
+  context_recall: 'Context Recall'
+}
+const metricEn = (key: string) => SEMANTIC_METRIC_EN[key] ?? ''
+// 指标口径说明：鼠标悬停指标名时展示，避免只看数字不知含义
+const METRIC_TIPS: Record<string, string> = {
+  hitRate: '前 K 条检索结果中包含正确证据的 Case 占比。只衡量「能否捞到」，不关心排在第几位。',
+  recall: '前 K 条结果命中的标注证据项，占该 Case 全部标注证据项的比例，衡量该捞回的片段漏掉了多少。',
+  precision: '前 K 条结果中真正相关的条目占比，分母取实际返回的去重项数，衡量有没有混进无关片段。',
+  ndcg: '归一化折损累计增益：综合考虑前 K 条中正确证据的位置与数量，越靠前贡献越大，取值 0~1；当前仅统计 @10。',
+  hitRateAt5: '前 5 条检索结果中包含正确证据的 Case 占比。只衡量「能否捞到」，不关心排在第几位。',
+  hitRateAt10: '前 10 条检索结果中包含正确证据的 Case 占比，用于观察放宽条数后召回是否明显提升。',
+  mrr: '平均倒数排名：正确证据排第 1 记 1、第 2 记 0.5、第 3 记 0.33，再取平均。越接近 1 说明正确结果越靠前。',
+  ndcgAt10: '归一化折损累计增益：综合考虑前 10 条中正确证据的位置与数量，越靠前贡献越大，取值 0~1。',
+  avgMs: '单条 Case 端到端平均耗时（检索 + 精排 + 生成），单位毫秒。',
+  p50Ms: '50% 的 Case 耗时低于该值，比平均值更抗极端值干扰。',
+  p95Ms: '95% 的 Case 耗时低于该值，用于观察长尾延迟。',
+  refusalAccuracy: '负样本（知识库确实没有答案）中被正确拒答的比例，衡量系统「不知道就说不知道」的能力。',
+  falseRefusalRate: '正样本（有答案）却被拒答的比例。偏高通常说明拒答阈值过严，或检索没捞到证据。',
+  faithfulness: '答案中的陈述是否都能被检索到的上下文支持，衡量有没有编造内容。',
+  answer_relevancy: '答案与问题的相关程度，通过反向生成问题再比对得出。偏低常见于答非所问或答案夹杂大量无关信息。',
+  factual_correctness: '答案覆盖了多少标准答案的要点（recall 口径），不惩罚答案里额外的正确信息。',
+  context_precision: '检索到的上下文里与标准答案相关的占比，衡量是否捞回大量无关内容。',
+  context_recall: '标准答案需要的信息是否都被检索到，衡量检索是否漏掉关键片段。'
+}
+const metricTip = (key: string) => METRIC_TIPS[key] ?? ''
+// 指标说明弹窗：按分组列出每个指标的计算方式，口径与后端 EvalMetricsCalculator 一致
+interface MetricHelpItem {
+  name: string
+  en?: string
+  calc: string
+  note?: string
+}
+const METRIC_HELP_GROUPS: { title: string; desc?: string; items: MetricHelpItem[] }[] = [
+  {
+    title: '检索效果',
+    desc: '相关性为二值：检索结果命中标注集合即算相关；K 取 1 / 3 / 5 / 10；聚合分母均为成功 Case 数。',
+    items: [
+      {
+        name: 'Hit Rate@K',
+        en: 'Hit Rate',
+        calc: '前 K 条结果中至少命中 1 条标注证据的 Case 数 ÷ 成功 Case 数。',
+        note: '只回答「能不能捞到」，命中排第几不影响得分。'
+      },
+      {
+        name: 'Recall@K',
+        en: 'Recall',
+        calc: '单条 Case 前 K 条命中的标注证据项数 ÷ 该 Case 全部标注证据项数，再对成功 Case 取平均。',
+        note: '衡量该捞回的标注片段漏掉了多少，锚点多于 1 个时才有区分度。'
+      },
+      {
+        name: 'Precision@K',
+        en: 'Precision',
+        calc: '前 K 条中命中标注的条目数 ÷ min(K, 实际返回的去重条数)，再对成功 Case 取平均。',
+        note: '衡量前 K 条里混进多少无关内容；分母取实际返回条数，避免返回不足 K 时被系统性压低。'
+      },
+      {
+        name: 'NDCG@K',
+        en: 'NDCG',
+        calc: 'DCG@K = Σ rel_i / log₂(i+1)；IDCG@K = Σ(i=1..min(标注数, K)) 1 / log₂(i+1)；NDCG = DCG ÷ IDCG。',
+        note: 'rel_i 为二值增益，位置越靠前权重越大，取值 0~1；报告页只统计 @10（部分表同时给出 @5）。'
+      },
+      {
+        name: 'MRR',
+        en: 'Mean Reciprocal Rank',
+        calc: '单条 Case 取 1 ÷ 首个命中排名（1 起），无命中或排名超过 10 记 0，再对成功 Case 取平均。',
+        note: '与 Hit@10 / NDCG@10 共用同一个观察窗口。'
+      },
+      {
+        name: '首个命中排名',
+        calc: '第一条命中标注证据的结果在召回列表中的位置，按切片位置从 1 开始计数。',
+        note: '排名越靠前，生成阶段越容易拿到干净上下文。'
+      }
+    ]
+  },
+  {
+    title: '耗时',
+    desc: '只统计成功 Case，单位毫秒。',
+    items: [
+      {
+        name: '平均耗时',
+        en: 'Avg',
+        calc: '成功 Case 端到端耗时（改写 + 向量召回 + BM25 + 精排 + 生成）的算术平均。',
+        note: '容易被少量超长 Case 拉高，需和 P50 / P95 一起看。'
+      },
+      {
+        name: 'P50 / P95 耗时',
+        en: 'Percentile',
+        calc: '成功 Case 耗时升序排序后按 nearest-rank 取第 ceil(p × N) 个，p 分别取 0.5、0.95。',
+        note: 'P50 是典型体验，P95 反映长尾延迟。'
+      },
+      {
+        name: '阶段耗时',
+        en: 'Stage Latency',
+        calc: 'rewrite / vector / bm25 / rerank 各阶段分别求平均、P50、P95，占比按各阶段平均值换算。',
+        note: '占比中的「其它」为总耗时减去已知阶段后的剩余开销（融合、组装等）。'
+      }
+    ]
+  },
+  {
+    title: '拒答',
+    items: [
+      {
+        name: '拒答准确率',
+        en: 'Refusal Accuracy',
+        calc: '负样本中被正确拒答的条数 ÷ 负样本总数。',
+        note: '负样本指知识库中确实没有答案的问题，衡量「不知道就说不知道」的能力。'
+      },
+      {
+        name: '误拒率',
+        en: 'False Refusal Rate',
+        calc: '正样本中被拒答的条数 ÷ 正样本总数。',
+        note: '偏高通常说明拒答阈值过严，或检索没捞到证据导致模型误判为空。'
+      }
+    ]
+  },
+  {
+    title: '语义评分（RAGAS）',
+    desc: '由侧车服务调用判官模型打分，仅作观察，不参与整体结论；判官模型或版本变化后分数不可比。',
+    items: [
+      {
+        name: '忠实度',
+        en: 'Faithfulness',
+        calc: '把答案拆成陈述，逐条判断能否被检索到的上下文支持，取支持条数占比。',
+        note: '衡量答案有没有编造上下文之外的内容。'
+      },
+      {
+        name: '答案相关性',
+        en: 'Answer Relevancy',
+        calc: '由答案反向生成问题，与原问题计算相似度后取平均。',
+        note: '偏低常见于答非所问，或答案夹杂大量无关信息。'
+      },
+      {
+        name: '事实正确性',
+        en: 'Factual Correctness',
+        calc: '答案覆盖标准答案要点的比例（recall 口径）。',
+        note: '不惩罚答案里额外的正确信息。'
+      },
+      {
+        name: '上下文精确率',
+        en: 'Context Precision',
+        calc: '检索到的上下文中与标准答案相关的占比。',
+        note: '衡量是否捞回大量无关片段。'
+      },
+      {
+        name: '上下文召回率',
+        en: 'Context Recall',
+        calc: '标准答案需要的信息被检索到的比例。',
+        note: '衡量检索是否漏掉关键片段。'
+      }
+    ]
+  }
+]
 const rewriteShortLabel = (p: string | null) => {
   if (p === 'LLM_REWRITE') return 'LLM'
   if (p === 'L1_RULE') return 'L1'
@@ -1645,6 +2016,11 @@ onBeforeUnmount(() => {
     color: #64748b;
     margin-bottom: 4px;
   }
+  .metric-label.is-tip {
+    display: inline-block;
+    border-bottom: 1px dashed #cbd5e1;
+    cursor: help;
+  }
   .metric-value-big {
     font-size: 28px;
     font-weight: 700;
@@ -1751,13 +2127,18 @@ onBeforeUnmount(() => {
   margin-bottom: 16px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
-.section-title-row {
+.case-dialog-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   margin-bottom: 12px;
   .case-filters { display: flex; align-items: center; gap: 12px; }
   .switch-hint { display: inline-flex; }
+}
+.case-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 .case-table-note {
   margin: -4px 0 12px;
@@ -1787,9 +2168,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: #1e293b;
   margin: 0 0 12px;
-}
-.section-title-row + .section-title {
-  margin: 0;
 }
 
 .k-table :deep(.el-table__cell) { padding-top: 10px; padding-bottom: 10px; }
@@ -1824,6 +2202,63 @@ onBeforeUnmount(() => {
 }
 .muted-text { color: #94a3b8; font-size: 13px; }
 .error-text { color: #dc2626; font-size: 13px; }
+.metric-help {
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+.metric-help-group + .metric-help-group {
+  margin-top: 20px;
+}
+.metric-help-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.metric-help-group-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1e293b;
+  white-space: nowrap;
+}
+.metric-help-group-desc {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #94a3b8;
+}
+.metric-help-item + .metric-help-item {
+  margin-top: 12px;
+}
+.metric-help-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.metric-help-name-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+.metric-help-en {
+  font-size: 11px;
+  color: #94a3b8;
+  letter-spacing: 0.3px;
+}
+.metric-help-calc {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #475569;
+}
+.metric-help-note {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #94a3b8;
+}
 .th-hint {
   border-bottom: 1px dashed #cbd5e1;
   cursor: help;
@@ -2158,13 +2593,40 @@ onBeforeUnmount(() => {
 .semantic-section { margin-top: 16px; }
 .semantic-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .semantic-actions { display: flex; align-items: center; gap: 8px; }
-.semantic-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 14px 0 10px; }
-.semantic-metric { padding: 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
+.semantic-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 14px; margin: 16px 0 12px; }
+.semantic-metric { padding: 14px 16px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
+.semantic-metric-label { display: flex; flex-direction: column; gap: 2px; }
+.semantic-metric-en { font-size: 11px; font-weight: 400; color: #94a3b8; letter-spacing: 0.2px; }
 .semantic-value { margin-top: 6px; font-size: 22px; font-weight: 600; color: #0f172a; }
-.semantic-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; font-size: 12px; color: #64748b; }
+.semantic-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 12px; line-height: 1.7; font-size: 12px; color: #64748b; }
 .semantic-baseline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; }
 .semantic-baseline-title { font-weight: 600; color: #475569; }
 .semantic-diff { padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; white-space: nowrap; }
 .semantic-diff.is-better { background: #ecfdf5; color: #047857; }
 .semantic-diff.is-worse { background: #fef2f2; color: #b91c1c; }
+.semantic-cases { margin-top: 12px; }
+.semantic-cases-pager { display: flex; justify-content: flex-end; margin-top: 14px; }
+.semantic-case-list { display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; padding-right: 4px; }
+.semantic-case-item { padding: 14px 16px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; }
+.semantic-case-item.is-error { border-color: #fecaca; background: #fffafa; }
+.semantic-case-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+.semantic-case-id {
+  flex: none; padding: 1px 9px; border-radius: 999px; background: #f1f5f9;
+  font-size: 12px; font-weight: 600; color: #475569; line-height: 18px;
+}
+.semantic-case-question { font-size: 13px; line-height: 1.65; color: #0f172a; }
+.semantic-case-scores { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.semantic-case-score { padding: 8px 10px; border-radius: 8px; background: #f8fafc; text-align: center; }
+.semantic-case-score-label { display: flex; flex-direction: column; gap: 1px; font-size: 11px; line-height: 1.4; color: #64748b; }
+.semantic-case-score-value { margin-top: 4px; font-size: 16px; font-weight: 600; color: #0f172a; }
+.semantic-case-error-line {
+  margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #fef2f2;
+  font-size: 12px; line-height: 1.6; color: #b91c1c; word-break: break-all;
+}
+@media (max-width: 760px) {
+  .semantic-case-scores { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.semantic-score.is-low { color: #d97706; font-weight: 600; }
+.semantic-score.is-zero { color: #dc2626; font-weight: 600; }
+.semantic-score.is-empty { color: #94a3b8; }
 </style>

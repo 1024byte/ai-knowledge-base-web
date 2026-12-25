@@ -382,7 +382,8 @@ const PROVIDER_LABEL: Record<ModelProvider, string> = {
 
 const ALLOWED_PROVIDERS: Record<BizType, ModelProvider[]> = {
   CHAT: ['OPENAI_COMPAT', 'OLLAMA'],
-  REWRITE: ['OPENAI_COMPAT', 'OLLAMA'],
+  // 本地 Ollama 改写链路已移除，改写统一使用云端模型
+  REWRITE: ['OPENAI_COMPAT'],
   // 精排只保留三种有效 provider：OPENAI_COMPAT / OLLAMA 在 RERANK 下会被后端当作本地 ONNX，
   // 容易让人误以为配了云端精排，因此不下放。
   RERANK: ['ONNX', 'DASHSCOPE', 'AUTO']
@@ -472,17 +473,6 @@ const TEMPLATE_GROUPS: Array<{ bizType: BizType; label: string; templates: Model
     bizType: 'REWRITE',
     label: '查询改写',
     templates: [
-      {
-        key: 'rewrite-ollama-qwen25-3b',
-        label: '本地 Ollama Qwen2.5-3B',
-        description: '改写只需小模型，速度快且免费',
-        bizType: 'REWRITE',
-        provider: 'OLLAMA',
-        modelName: 'qwen2.5:3b',
-        temperature: 0.1,
-        maxTokens: 256,
-        timeoutMs: 3000
-      },
       {
         key: 'rewrite-deepseek',
         label: 'DeepSeek V4 Flash（改写）',

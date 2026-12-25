@@ -215,6 +215,14 @@
             </template>
           </el-table-column>
           <el-table-column label="平均耗时" width="120" align="center">
+            <template #header>
+              <el-tooltip
+                content="单条 Case 端到端平均耗时（检索 + 精排 + 生成），单位毫秒"
+                placement="top"
+              >
+                <span class="caliber-header">平均耗时</span>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">
               <span v-if="row.avgMs != null" class="metric-value">{{ row.avgMs }}ms</span>
               <span v-else class="muted-text">-</span>
@@ -310,20 +318,40 @@
           />
           <span class="form-tip">均匀取样，避免只取头尾</span>
         </el-form-item>
-        <el-form-item label="每片段问题数">
+        <el-form-item label="每片段最多问题数">
           <el-input-number
             v-model="generateForm.questionsPerChunk"
             :min="1"
             :max="3"
           />
-          <span class="form-tip">1~3，越多生成越慢</span>
+          <span class="form-tip">1~3，每个片段最多生成几条问题</span>
+        </el-form-item>
+        <el-form-item label="标准答案">
+          <el-radio-group v-model="generateForm.answerMode">
+            <el-radio-button value="ALL">全部生成</el-radio-button>
+            <el-radio-button value="RATIO">按比例</el-radio-button>
+            <el-radio-button value="NONE">不生成</el-radio-button>
+          </el-radio-group>
+          <div
+            v-if="generateForm.answerMode === 'RATIO'"
+            style="display: flex; align-items: center; gap: 8px; margin-top: 8px"
+          >
+            <el-slider
+              v-model="generateForm.answerRatio"
+              :min="0.1"
+              :max="1"
+              :step="0.1"
+              style="width: 220px"
+            />
+            <span class="muted-text">{{ Math.round(generateForm.answerRatio * 100) }}%</span>
+          </div>
         </el-form-item>
         <el-alert
           type="info"
           :closable="false"
           title="说明"
           show-icon
-          description="调用当前生效的对话模型（模型配置 → CHAT，云端模型会产生 token 消耗）基于文档片段反向问出自然语言问题；任务在后台异步执行，生成过程可随时取消；单次最多处理 40 个片段。已出过题的片段会自动跳过，可重复生成继续补充；模型未返回有效问题的片段会自动跳过，最终 Case 数可能少于预计数量"
+          description="调用当前生效的对话模型（模型配置 → CHAT，云端模型会产生 token 消耗）基于文档片段反向问出自然语言问题；任务在后台异步执行，生成过程可随时取消；单次最多处理 40 个片段。已出过题的片段会自动跳过；质检淘汰时实际条数会少于取样片段可生成的数量。自动生成的 Case 统一为 fact（单点事实）题型，其他题型请人工创建。"
         />
         <div v-if="generating || generateTask" class="generate-progress">
           <el-progress
@@ -332,6 +360,16 @@
             :stroke-width="8"
           />
           <div class="generate-progress-text">{{ generateProgressText }}</div>
+          <el-button
+            v-if="skippedDetailList.length"
+            link
+            type="primary"
+            size="small"
+            class="generate-skipped-link"
+            @click="skippedDetailVisible = true"
+          >
+            查看跳过的 {{ skippedDetailList.length }} 个片段
+          </el-button>
           <div v-if="generateTask?.errorMessage" class="generate-progress-error">
             {{ generateTask.errorMessage }}
           </div>
@@ -350,6 +388,34 @@
         >
           开始生成
         </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ========== 跳过的片段明细 Dialog ========== -->
+    <el-dialog
+      v-model="skippedDetailVisible"
+      title="生成时被跳过的片段"
+      width="720px"
+    >
+      <div class="skipped-detail-hint">
+        以下片段未能生成可入库的 Case，已自动跳过；已生成的 Case 不受影响。
+      </div>
+      <el-table :data="skippedDetailList" stripe max-height="420" size="small">
+        <el-table-column prop="documentName" label="文档" min-width="160" show-overflow-tooltip />
+        <el-table-column label="片段" width="80" align="center">
+          <template #default="{ row }">
+            #{{ row.chunkIndex }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="reason" label="跳过原因" min-width="200" show-overflow-tooltip />
+        <el-table-column label="片段内容" min-width="240">
+          <template #default="{ row }">
+            <span class="skipped-preview" :title="row.preview">{{ row.preview }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="skippedDetailVisible = false">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -382,6 +448,15 @@
           >
             <el-button size="small" :loading="importing">导入 JSON</el-button>
           </el-upload>
+          <el-button
+            v-if="pendingCases.length"
+            size="small"
+            type="warning"
+            plain
+            @click="confirmCases(pendingCases.map((c) => c.id))"
+          >
+            确认全部待确认（{{ pendingCases.length }}）
+          </el-button>
         </div>
 
         <el-table v-loading="caseLoading" :data="detail.cases" stripe size="small">
@@ -402,15 +477,41 @@
               </div>
             </template>
           </el-table-column>
+          <el-table-column label="题型" width="160">
+            <template #default="{ row }">
+              <el-tag v-if="row.caseType" size="small" effect="plain">
+                {{ caseTypeLabel(row.caseType) }}
+              </el-tag>
+              <span v-else class="muted-text">未分类</span>
+            </template>
+          </el-table-column>
           <el-table-column label="标签" width="160">
             <template #default="{ row }">
-              <el-tag v-for="t in row.tags" :key="t" size="small" class="tag-gap">{{ t }}</el-tag>
+              <el-tag v-for="t in row.tags" :key="t" size="small" class="tag-gap">
+                {{ tagLabel(t) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="90" align="center">
+            <template #default="{ row }">
+              <el-tag :type="row.reviewed ? 'success' : 'warning'" size="small" effect="plain">
+                {{ row.reviewed ? '已确认' : '待确认' }}
+              </el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="sortOrder" label="排序" width="80" align="center" />
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column label="操作" width="160" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openCaseDialog(row)">编辑</el-button>
+              <el-button
+                v-if="!row.reviewed"
+                link
+                type="success"
+                size="small"
+                @click="confirmCases([row.id])"
+              >
+                确认
+              </el-button>
               <el-button link type="danger" size="small" @click="removeCase(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -426,7 +527,26 @@
     >
       <el-form :model="caseForm" label-width="90px">
         <el-form-item label="问题" required>
-          <el-input v-model="caseForm.query" type="textarea" :rows="3" placeholder="测试问题" />
+          <div class="ai-draft-field">
+            <div class="ai-draft-toolbar">
+              <span class="ai-draft-hint">可点右侧「AI 生成」从所选证据切片反推问题</span>
+              <el-button
+                size="small"
+                text
+                type="primary"
+                :loading="queryDrafting"
+                @click="generateQueryDraft"
+              >
+                AI 生成
+              </el-button>
+            </div>
+            <el-input
+              v-model="caseForm.query"
+              type="textarea"
+              :rows="3"
+              placeholder="测试问题，也可用 AI 由证据切片反推"
+            />
+          </div>
         </el-form-item>
         <el-form-item label="相关文档" required>
           <div class="muted-text small" style="margin-bottom: 6px; line-height: 1.6">
@@ -500,9 +620,9 @@
           </div>
         </el-form-item>
         <el-form-item label="标准答案">
-          <div class="reference-answer-field">
-            <div class="reference-answer-toolbar">
-              <span class="reference-answer-hint">
+          <div class="ai-draft-field">
+            <div class="ai-draft-toolbar">
+              <span class="ai-draft-hint">
                 用于语义评分（事实正确性 / 上下文召回）与人工评分参照
               </span>
               <el-button
@@ -527,6 +647,24 @@
             </div>
           </div>
         </el-form-item>
+        <el-form-item label="题型">
+          <el-select
+            v-model="caseForm.caseType"
+            clearable
+            class="full-width"
+            placeholder="选择题型（用于分组统计）"
+          >
+            <el-option
+              v-for="option in CASE_TYPE_OPTIONS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+          <div class="chunk-hint tag-hint">
+            一道题只选一个主考点；文档明确写「不支持」的题选「否定型」，它仍计入检索指标。
+          </div>
+        </el-form-item>
         <el-form-item label="标签">
           <el-select
             v-model="caseForm.tags"
@@ -535,8 +673,18 @@
             allow-create
             clearable
             class="full-width"
-            placeholder="回车添加标签"
-          />
+            placeholder="可选，回车添加自定义标签"
+          >
+            <el-option
+              v-for="option in TAG_PRESETS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+          <div class="chunk-hint tag-hint">
+            负样本表示知识库中确实没有答案、期望系统拒答，不计入检索指标。
+          </div>
         </el-form-item>
         <el-form-item label="排序">
           <el-input-number v-model="caseForm.sortOrder" :min="0" :max="9999" />
@@ -580,10 +728,16 @@
                 <el-option
                   v-for="ds in datasets"
                   :key="ds.id"
-                  :label="`${ds.name} （${ds.caseCount}条）`"
+                  :label="`${ds.name} （已确认 ${ds.reviewedCaseCount ?? ds.caseCount}/${ds.caseCount}）`"
                   :value="ds.id"
                 />
               </el-select>
+            </el-form-item>
+            <el-form-item label="可运行 Case">
+              <span class="muted-text">
+                已确认 {{ selectedDataset?.reviewedCaseCount ?? 0 }} 条，共
+                {{ selectedDataset?.caseCount ?? 0 }} 条；待确认 Case 不参与本次运行
+              </span>
             </el-form-item>
           </el-form>
         </div>
@@ -724,6 +878,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type TableInstance, type UploadRequestOptions } from 'element-plus'
 import { DataAnalysis, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
 import { evalApi } from '@/api/evaluation'
+import { CASE_TYPE_OPTIONS, caseTypeLabel } from '@/utils/evalCaseType'
 import AblationComparePanel from '@/components/evaluation/AblationComparePanel.vue'
 import ChunkPickerDialog from '@/components/evaluation/ChunkPickerDialog.vue'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
@@ -859,6 +1014,16 @@ const reloadDetail = async () => {
   await reloadDatasets()
 }
 
+/** 待确认的 Case：自动生成后未人工确认，不参与正式跑批 */
+const pendingCases = computed(() => (detail.value?.cases ?? []).filter((item) => !item.reviewed))
+
+const confirmCases = async (ids: number[]) => {
+  if (!detail.value || ids.length === 0) return
+  const res = await evalApi.reviewCases(detail.value.id, ids)
+  ElMessage.success(`已确认 ${res.reviewed} 条 Case`)
+  await reloadDetail()
+}
+
 const exportDataset = async () => {
   if (!detail.value) return
   await evalApi.exportDataset(detail.value.id)
@@ -882,11 +1047,16 @@ const handleImport = async (options: UploadRequestOptions) => {
 const generateDialogVisible = ref(false)
 const generating = ref(false)
 const generateTask = ref<EvalGenerateTaskVO | null>(null)
+/** 被跳过片段明细弹窗：任务结束后自动弹出，也可从进度区手动打开 */
+const skippedDetailVisible = ref(false)
+const skippedDetailList = computed(() => generateTask.value?.skippedDetail ?? [])
 const kbDocuments = ref<{ id: number; title?: string; fileName?: string }[]>([])
 const generateForm = reactive({
   documentIds: [] as number[],
   chunksPerDoc: 5,
-  questionsPerChunk: 2
+  questionsPerChunk: 2,
+  answerMode: 'ALL' as 'ALL' | 'RATIO' | 'NONE',
+  answerRatio: 0.7
 })
 
 // 生成任务在后台异步执行，这里通过轮询任务状态展示进度
@@ -953,6 +1123,10 @@ const finishGenerate = async (task: EvalGenerateTaskVO) => {
   } else {
     ElMessage.error(task.errorMessage || '生成失败')
   }
+  // 有片段被跳过时弹出明细，说明具体是哪条、为什么被跳过
+  if (task.state !== 'FAILED' && skippedDetailList.value.length) {
+    skippedDetailVisible.value = true
+  }
   await reloadDetail()
   await reloadDatasets()
 }
@@ -986,9 +1160,12 @@ const openGenerateDialog = async () => {
   if (!detail.value) return
   stopGeneratePolling()
   generateTask.value = null
+  skippedDetailVisible.value = false
   generateForm.documentIds = []
   generateForm.chunksPerDoc = 5
   generateForm.questionsPerChunk = 2
+  generateForm.answerMode = 'ALL'
+  generateForm.answerRatio = 0.7
   generateDialogVisible.value = true
 
   // 加载该 KB 下的文档列表供选择
@@ -1018,7 +1195,11 @@ const confirmGenerate = async () => {
     const res = await evalApi.generateCases(detail.value.id, {
       documentIds: generateForm.documentIds.length ? generateForm.documentIds : undefined,
       chunksPerDoc: generateForm.chunksPerDoc,
-      questionsPerChunk: generateForm.questionsPerChunk
+      questionsPerChunk: generateForm.questionsPerChunk,
+      answerPolicy: {
+        mode: generateForm.answerMode,
+        ratio: generateForm.answerMode === 'RATIO' ? generateForm.answerRatio : undefined
+      }
     })
     pollGenerateTask(res.taskId)
     if (res.notice) {
@@ -1057,9 +1238,26 @@ const caseForm = reactive<{
   relevantDocumentIds: number[]
   relevantChunkIds: number[]
   referenceAnswer: string
+  caseType: string
   tags: string[]
   sortOrder: number
-}>({ query: '', relevantDocumentIds: [], relevantChunkIds: [], referenceAnswer: '', tags: [], sortOrder: 0 })
+}>({
+  query: '',
+  relevantDocumentIds: [],
+  relevantChunkIds: [],
+  referenceAnswer: '',
+  caseType: '',
+  tags: [],
+  sortOrder: 0
+})
+
+/** 标签预设：负样本属于评测语义而非题型，因此留在标签里 */
+const TAG_PRESETS = [{ value: 'no-answer', label: '负样本（无答案，计入拒答）' }]
+/** 标签展示映射：负样本显示中文，其余自由文本原样显示 */
+const TAG_LABELS: Record<string, string> = Object.fromEntries(
+  TAG_PRESETS.map((option) => [option.value, option.label])
+)
+const tagLabel = (tag: string) => TAG_LABELS[tag] ?? tag
 
 const docOptions = ref<Array<{ id: number; fileName: string }>>([])
 const docLoading = ref(false)
@@ -1292,12 +1490,45 @@ const generateReferenceDraft = async () => {
   }
 }
 
+/** AI 由证据切片反推问题草稿：只填问题输入框，用户可改后再保存 */
+const queryDrafting = ref(false)
+const generateQueryDraft = async () => {
+  if (!detail.value) return
+  if (!caseForm.relevantChunkIds.length) {
+    ElMessage.warning('请先选择证据切片，再让 AI 反推问题')
+    return
+  }
+  if (caseForm.query.trim()) {
+    try {
+      await ElMessageBox.confirm('将用 AI 生成的问题覆盖当前输入，是否继续？', '覆盖确认', {
+        type: 'warning'
+      })
+    } catch {
+      return
+    }
+  }
+  queryDrafting.value = true
+  try {
+    const res = await evalApi.generateQueryDraft(detail.value.id, {
+      relevantChunkIds: caseForm.relevantChunkIds
+    })
+    caseForm.query = res.query
+    ElMessage.success('问题草稿已填入，请人工校对后保存')
+  } catch (e: any) {
+    ElMessage.error(e?.message || '问题生成失败，请稍后重试')
+  } finally {
+    queryDrafting.value = false
+  }
+}
+
 const openCaseDialog = (row?: EvalCaseVO) => {
   editingCaseId.value = row?.id ?? null
   caseForm.query = row?.query ?? ''
   caseForm.relevantDocumentIds = row ? [...row.relevantDocumentIds] : []
   caseForm.relevantChunkIds = row ? [...(row.relevantChunkIds ?? [])] : []
   caseForm.referenceAnswer = row?.referenceAnswer ?? ''
+  // 题型与标签互相独立：题型读独立字段，标签原样回显
+  caseForm.caseType = row?.caseType ?? ''
   caseForm.tags = row ? [...row.tags] : []
   caseForm.sortOrder = row?.sortOrder ?? 0
   // 预置已有关联文档，保证回显
@@ -1321,7 +1552,8 @@ const confirmSaveCase = async () => {
     ElMessage.warning('问题不能为空')
     return
   }
-  if (caseForm.relevantDocumentIds.length === 0) {
+  // 负样本允许不填相关文档，与后端校验口径保持一致
+  if (caseForm.relevantDocumentIds.length === 0 && !caseForm.tags.includes('no-answer')) {
     ElMessage.warning('请至少选择一篇相关文档')
     return
   }
@@ -1332,6 +1564,7 @@ const confirmSaveCase = async () => {
       relevantDocumentIds: caseForm.relevantDocumentIds,
       relevantChunkIds: caseForm.relevantChunkIds,
       referenceAnswer: caseForm.referenceAnswer.trim() || undefined,
+      caseType: caseForm.caseType,
       tags: caseForm.tags,
       sortOrder: caseForm.sortOrder
     }
@@ -1504,9 +1737,16 @@ const openCreateRun = async () => {
   showCreateRun.value = true
 }
 
+/** 新建运行弹窗当前选中的评测集 */
+const selectedDataset = computed(() => datasets.value.find((ds) => ds.id === runForm.datasetId))
+
 const confirmCreateRun = async () => {
   if (!runForm.datasetId || !runForm.name.trim()) {
     ElMessage.warning('评测集和运行名称不能为空')
+    return
+  }
+  if (!selectedDataset.value || (selectedDataset.value.reviewedCaseCount ?? 0) === 0) {
+    ElMessage.warning('该评测集没有已确认的 Case，请先在用例列表确认后再运行')
     return
   }
   creatingRun.value = true
@@ -1749,6 +1989,10 @@ onMounted(async () => {
   line-height: 1.4;
 }
 
+.tag-hint {
+  margin-top: 4px;
+}
+
 .version-text {
   font-size: 12px;
   color: #475569;
@@ -1819,6 +2063,12 @@ onMounted(async () => {
     font-size: 12px;
   }
 
+  .generate-skipped-link {
+    margin-top: 2px;
+    padding: 0;
+    font-size: 12px;
+  }
+
   .generate-progress-error {
     margin-top: 4px;
     color: #ef4444;
@@ -1826,11 +2076,28 @@ onMounted(async () => {
   }
 }
 
+.skipped-detail-hint {
+  margin-bottom: 10px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.skipped-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .full-width { width: 100%; }
 </style>
 
 <style scoped>
-.reference-answer-field { width: 100%; }
-.reference-answer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
-.reference-answer-hint { font-size: 12px; color: #64748b; }
+.ai-draft-field { width: 100%; }
+.ai-draft-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.ai-draft-hint { font-size: 12px; color: #64748b; }
 </style>
