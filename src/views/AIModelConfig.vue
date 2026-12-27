@@ -369,7 +369,8 @@ import type {
 const BIZ_TABS: Array<{ value: BizType; label: string }> = [
   { value: 'CHAT', label: '对话' },
   { value: 'REWRITE', label: '查询改写' },
-  { value: 'RERANK', label: '精排' }
+  { value: 'RERANK', label: '精排' },
+  { value: 'EVAL', label: '评测标注' }
 ]
 
 const PROVIDER_LABEL: Record<ModelProvider, string> = {
@@ -386,14 +387,18 @@ const ALLOWED_PROVIDERS: Record<BizType, ModelProvider[]> = {
   REWRITE: ['OPENAI_COMPAT'],
   // 精排只保留三种有效 provider：OPENAI_COMPAT / OLLAMA 在 RERANK 下会被后端当作本地 ONNX，
   // 容易让人误以为配了云端精排，因此不下放。
-  RERANK: ['ONNX', 'DASHSCOPE', 'AUTO']
+  RERANK: ['ONNX', 'DASHSCOPE', 'AUTO'],
+  // 评测标注只用于生成标准答案草稿，固定走云端兼容接口
+  EVAL: ['OPENAI_COMPAT']
 }
 
 /** 按业务类型预置推荐运行参数：新增时自动填好，用户无需理解具体含义 */
 const TYPE_DEFAULTS: Record<BizType, { temperature: number; maxTokens: number | undefined; timeoutMs: number }> = {
   CHAT: { temperature: 0.7, maxTokens: 2048, timeoutMs: 60000 },
   REWRITE: { temperature: 0.1, maxTokens: 256, timeoutMs: 3000 },
-  RERANK: { temperature: 0.7, maxTokens: undefined, timeoutMs: 15000 }
+  RERANK: { temperature: 0.7, maxTokens: undefined, timeoutMs: 15000 },
+  // 标答要稳定可复现，温度压低、输出限定在要点式短答案
+  EVAL: { temperature: 0.2, maxTokens: 1024, timeoutMs: 60000 }
 }
 
 /** 回答风格档位：把 temperature 数字包装成可理解的选项，自定义时才暴露原始值 */
@@ -520,6 +525,25 @@ const TEMPLATE_GROUPS: Array<{ bizType: BizType; label: string; templates: Model
         modelName: 'gte-rerank-v2',
         timeoutMs: 15000,
         apiKeyEnv: 'DASHSCOPE_API_KEY'
+      }
+    ]
+  },
+  {
+    bizType: 'EVAL',
+    label: '评测标注',
+    templates: [
+      {
+        key: 'eval-chatanywhere-gpt4o-mini',
+        label: 'ChatAnywhere GPT-4o-mini（标注）',
+        description: '只用于生成评测标准答案草稿，与被测对话模型不同源；免费档额度有限，切勿用于批量出题',
+        bizType: 'EVAL',
+        provider: 'OPENAI_COMPAT',
+        baseUrl: 'https://api.chatanywhere.tech/v1',
+        modelName: 'gpt-4o-mini',
+        temperature: 0.2,
+        maxTokens: 1024,
+        timeoutMs: 60000,
+        apiKeyEnv: 'CHATANYWHERE_API_KEY'
       }
     ]
   }

@@ -73,7 +73,9 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="createdAt" label="创建时间" width="180" align="center" />
+        <el-table-column label="创建时间" width="180" align="center">
+          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+        </el-table-column>
 
         <el-table-column label="操作" width="180" fixed="right" align="center">
           <template #default="{ row }">
@@ -295,6 +297,7 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 import { Search, Plus, Edit, Delete, UserFilled } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
+import { formatTime } from '@/utils/format'
 import type {
   KnowledgeBaseItem,
   KnowledgeBaseCreateRequest,

@@ -1,5 +1,5 @@
 /** 业务类型：对话 / 查询改写 / 精排 */
-export type BizType = 'CHAT' | 'REWRITE' | 'RERANK'
+export type BizType = 'CHAT' | 'REWRITE' | 'RERANK' | 'EVAL'
 
 /** 供应商 */
 export type ModelProvider = 'OPENAI_COMPAT' | 'OLLAMA' | 'ONNX' | 'DASHSCOPE' | 'AUTO'

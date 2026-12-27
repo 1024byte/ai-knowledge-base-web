@@ -2,21 +2,39 @@
   <div class="knowledge-snippet">
     <aside class="doc-panel">
       <div class="doc-panel-search">
+        <el-select
+          v-model="selectedKbId"
+          class="doc-kb-select"
+          placeholder="请选择知识库"
+          @change="handleKbChange"
+        >
+          <el-option
+            v-for="kb in knowledgeBases"
+            :key="kb.id"
+            :label="kb.name"
+            :value="kb.id"
+          />
+        </el-select>
         <el-input
           v-model="docKeyword"
-          placeholder="搜索文档"
+          placeholder="搜索该知识库下的文档"
           :prefix-icon="Search"
           clearable
+          :disabled="!selectedKbId"
         />
+        <div v-if="selectedKbId && docTotal > 0" class="doc-count">
+          {{ docKeyword.trim() ? `匹配 ${docTotal} 篇` : `共 ${docTotal} 篇` }}
+          <template v-if="docs.length < docTotal">，已显示 {{ docs.length }} 篇</template>
+        </div>
       </div>
 
-      <div v-loading="docLoading" class="doc-list">
-        <div v-if="filteredDocs.length === 0 && !docLoading" class="doc-empty">
-          <el-empty description="暂无文档" :image-size="60" />
+      <div v-loading="docLoading" class="doc-list" @scroll="handleDocScroll">
+        <div v-if="docs.length === 0 && !docLoading" class="doc-empty">
+          <el-empty :description="docEmptyText" :image-size="60" />
         </div>
 
         <div
-          v-for="doc in filteredDocs"
+          v-for="doc in docs"
           :key="doc.id"
           class="doc-item"
           :class="{ active: doc.id === currentDocId }"
@@ -30,12 +48,14 @@
             </el-tag>
           </div>
         </div>
+
+        <div v-if="docLoadingMore" class="doc-load-tip">加载中…</div>
       </div>
     </aside>
 
     <section class="chunk-panel">
       <div v-if="!currentDocId" class="panel-empty">
-        <el-empty description="请在左侧选择文档以查看其片段" />
+        <el-empty :description="selectedKbId ? '请在左侧选择文档以查看其片段' : '请先在左侧选择知识库'" />
       </div>
 
       <template v-else>
@@ -222,16 +242,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Search, WarningFilled } from '@element-plus/icons-vue'
 import { knowledgeManagementApi } from '@/api/knowledge-management'
+import { knowledgeBaseApi } from '@/api/knowledgeBase'
 import { chunkApi } from '@/api/knowledge-chunk'
 import ChunkEditDialog from '@/components/chunk/ChunkEditDialog.vue'
 import ChunkSplitDialog from '@/components/chunk/ChunkSplitDialog.vue'
 import { useUserStore } from '@/stores/user'
 import type { KnowledgeDocument } from '@/types/knowledge-management'
+import type { KnowledgeBaseItem } from '@/types/knowledge-base'
 import type { ChunkListResponse, ChunkVectorStatus, SavedChunkItem } from '@/types/knowledge-chunk'
 
 const userStore = useUserStore()
@@ -255,9 +277,20 @@ const canEdit = computed(() => {
 })
 
 const docLoading = ref(false)
+const docLoadingMore = ref(false)
 const docs = ref<KnowledgeDocument[]>([])
 const docKeyword = ref('')
+const docTotal = ref(0)
+const docPage = ref(1)
 const currentDocId = ref(0)
+
+const knowledgeBases = ref<KnowledgeBaseItem[]>([])
+const selectedKbId = ref<number | null>(null)
+/** 深链接带过来的文档 ID：加载完所属知识库后自动定位 */
+const pendingDocId = ref<number | null>(null)
+
+/** 文档按页加载，避免一次拉全部 */
+const DOC_PAGE_SIZE = 30
 
 const chunkLoading = ref(false)
 const chunkError = ref('')
@@ -332,15 +365,12 @@ const chunkVectorStatusTag = (row: SavedChunkItem) => {
   return VECTOR_STATUS_TAG[chunkVectorStatus(row)] || 'info'
 }
 
-const filteredDocs = computed(() => {
-  const keyword = docKeyword.value.trim().toLowerCase()
-  if (!keyword) return docs.value
-  return docs.value.filter((doc) => {
-    const name = (doc.fileName || '').toLowerCase()
-    const title = (doc.title || '').toLowerCase()
-    return name.includes(keyword) || title.includes(keyword)
-  })
+const docEmptyText = computed(() => {
+  if (!selectedKbId.value) return '请先选择知识库'
+  return docKeyword.value.trim() ? '该知识库下没有匹配的文档' : '该知识库暂无文档'
 })
+
+const hasMoreDocs = computed(() => docs.value.length < docTotal.value)
 
 const enabledCount = computed(() => chunkList.chunks.filter((c) => c.enabled).length)
 const disabledCount = computed(() => chunkList.chunks.filter((c) => !c.enabled).length)
@@ -402,24 +432,141 @@ const canMerge = computed(
   () => canEdit.value && selectedChunks.value.length >= 2
 )
 
+const loadKnowledgeBases = async () => {
+  try {
+    knowledgeBases.value = await knowledgeBaseApi.getList()
+  } catch {
+    knowledgeBases.value = []
+  }
+}
+
+/** 拉取当前知识库下的一页文档；关键词或知识库已变更时丢弃这次结果，避免回填过期数据 */
+const fetchDocs = async (page: number, replace: boolean) => {
+  const keyword = docKeyword.value.trim()
+  const kbId = selectedKbId.value
+  const result = await knowledgeManagementApi.getList({
+    kbId: kbId ?? undefined,
+    fileName: keyword || undefined,
+    pageNum: page,
+    pageSize: DOC_PAGE_SIZE
+  })
+  if (keyword !== docKeyword.value.trim() || kbId !== selectedKbId.value) return
+  const records = result.records || []
+  docTotal.value = result.total ?? records.length
+  docs.value = replace ? records : [...docs.value, ...records]
+  docPage.value = page
+}
+
 const loadDocuments = async () => {
+  if (!selectedKbId.value) return
+  const targetId = pendingDocId.value
   docLoading.value = true
   try {
-    const result = await knowledgeManagementApi.getList({ pageNum: 1, pageSize: 100 })
-    docs.value = result.records || []
-    const targetId = Number(route.query.documentId)
-    const target = targetId ? docs.value.find((d) => d.id === targetId) : undefined
-    if (target) {
-      selectDocument(target)
-    } else if (!currentDocId.value && docs.value.length) {
+    await fetchDocs(1, true)
+    pendingDocId.value = null
+    if (targetId) {
+      const target = docs.value.find((d) => d.id === targetId)
+      if (target) {
+        selectDocument(target)
+      } else {
+        // 目标文档不在首页时单独取回并置顶，保证深链接定位不失效
+        const fetched = await knowledgeManagementApi.getById(targetId).catch(() => null)
+        if (fetched && fetched.kbId === selectedKbId.value) {
+          docs.value = [fetched, ...docs.value]
+          docTotal.value += 1
+          selectDocument(fetched)
+        }
+      }
+    }
+    if (!currentDocId.value && docs.value.length) {
       const first = docs.value.find((d) => normalizeParseStatus(d) === 'parsed') || docs.value[0]
       selectDocument(first)
     }
   } catch {
     docs.value = []
+    docTotal.value = 0
   } finally {
     docLoading.value = false
   }
+}
+
+/** 搜索走服务端，范围限定在当前知识库，能命中尚未翻到的老文档 */
+const searchDocuments = async () => {
+  if (!selectedKbId.value) return
+  docLoading.value = true
+  try {
+    await fetchDocs(1, true)
+  } catch {
+    docs.value = []
+    docTotal.value = 0
+  } finally {
+    docLoading.value = false
+  }
+}
+
+const loadMoreDocs = async () => {
+  if (!selectedKbId.value || docLoading.value || docLoadingMore.value || !hasMoreDocs.value) return
+  docLoadingMore.value = true
+  try {
+    await fetchDocs(docPage.value + 1, false)
+  } catch {
+    // 加载更多失败时保留已有列表，滚动可重试
+  } finally {
+    docLoadingMore.value = false
+  }
+}
+
+const handleDocScroll = (event: Event) => {
+  const el = event.target as HTMLElement
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 48) {
+    void loadMoreDocs()
+  }
+}
+
+/** 切换知识库：清空当前文档与片段，只加载新知识库的第一页 */
+const handleKbChange = () => {
+  stopAllRevectorizePolling()
+  currentDocId.value = 0
+  docs.value = []
+  docTotal.value = 0
+  docPage.value = 1
+  selectedChunks.value = []
+  chunkError.value = ''
+  chunkList.documentId = 0
+  chunkList.fileName = ''
+  chunkList.totalChunks = 0
+  chunkList.chunks = []
+  if (selectedKbId.value) void loadDocuments()
+}
+
+let docSearchTimer: ReturnType<typeof setTimeout> | null = null
+watch(docKeyword, () => {
+  if (docSearchTimer) clearTimeout(docSearchTimer)
+  docSearchTimer = setTimeout(() => {
+    docSearchTimer = null
+    void searchDocuments()
+  }, 300)
+})
+
+const initDocuments = async () => {
+  await loadKnowledgeBases()
+  if (!knowledgeBases.value.length) return
+
+  const targetId = Number(route.query.documentId)
+  if (targetId) {
+    const target = await knowledgeManagementApi.getById(targetId).catch(() => null)
+    if (target) {
+      // 深链接优先定位到文档所属知识库
+      if (knowledgeBases.value.some((kb) => kb.id === target.kbId)) {
+        selectedKbId.value = target.kbId
+      }
+      pendingDocId.value = target.id
+    }
+  }
+  if (selectedKbId.value === null) {
+    selectedKbId.value = knowledgeBases.value[0].id
+  }
+  await loadDocuments()
 }
 
 const selectDocument = (doc: KnowledgeDocument) => {
@@ -712,10 +859,11 @@ const handleDelete = async (row: SavedChunkItem) => {
 }
 
 onMounted(() => {
-  loadDocuments()
+  void initDocuments()
 })
 
 onUnmounted(() => {
+  if (docSearchTimer) clearTimeout(docSearchTimer)
   stopAllRevectorizePolling()
 })
 </script>
@@ -741,6 +889,25 @@ onUnmounted(() => {
 .doc-panel-search {
   padding: 12px;
   border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.doc-kb-select {
+  width: 100%;
+}
+
+.doc-count {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.doc-load-tip {
+  padding: 8px 0;
+  text-align: center;
+  font-size: 12px;
+  color: #94a3b8;
 }
 
 .doc-list {

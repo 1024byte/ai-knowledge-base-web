@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="编辑片段"
+    :title="dialogTitle"
     width="960px"
     top="6vh"
     :close-on-click-modal="false"
@@ -93,6 +93,11 @@ interface ChunkEditForm {
 const saving = ref(false)
 /** 文本区域展示方式：代码模式可编辑，预览模式按 Markdown 渲染 */
 const viewMode = ref<'code' | 'preview'>('code')
+
+/** 标题带上片段序号，便于对照列表确认正在编辑哪一条 */
+const dialogTitle = computed(() =>
+  props.chunk ? `编辑片段 #${props.chunk.index}` : '编辑片段'
+)
 
 const renderedText = computed(() => renderMarkdown(form.text ?? ''))
 

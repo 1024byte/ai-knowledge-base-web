@@ -178,7 +178,9 @@
 
         <el-table-column prop="chunkCount" label="切片数量" width="90" align="center" />
 
-        <el-table-column prop="createdAt" label="创建时间" width="170" align="center" />
+        <el-table-column label="创建时间" width="170" align="center">
+          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+        </el-table-column>
 
         <el-table-column label="操作" width="190" fixed="right" align="center">
           <template #default="{ row }">
@@ -332,6 +334,7 @@ import {
 } from '@element-plus/icons-vue'
 import { knowledgeManagementApi } from '@/api/knowledge-management'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
+import { formatTime } from '@/utils/format'
 import ChunkEditor from '@/components/document/ChunkEditor.vue'
 import DocumentEdit from '@/components/document/DocumentEdit.vue'
 import type { KnowledgeDocument } from '@/types/knowledge-management'

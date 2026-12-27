@@ -529,16 +529,47 @@
         <el-form-item label="问题" required>
           <div class="ai-draft-field">
             <div class="ai-draft-toolbar">
-              <span class="ai-draft-hint">可点右侧「AI 生成」从所选证据切片反推问题</span>
-              <el-button
+              <span class="ai-draft-hint">
+                可点右侧「AI 生成」选择题型，从所选证据切片反推问题；对比 / 多跳需至少 2 条切片
+              </span>
+              <el-dropdown
+                split-button
                 size="small"
-                text
                 type="primary"
-                :loading="queryDrafting"
-                @click="generateQueryDraft"
+                :disabled="queryDrafting"
+                @click="generateQueryDraft('fact')"
+                @command="generateQueryDraft"
               >
-                AI 生成
-              </el-button>
+                {{ queryDrafting ? '生成中…' : 'AI 生成' }}
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="fact" :disabled="!caseForm.relevantChunkIds.length">
+                      自动（单点事实）
+                    </el-dropdown-item>
+                    <el-dropdown-item command="process" :disabled="!caseForm.relevantChunkIds.length">
+                      流程型（问完整步骤）
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      command="comparison"
+                      :disabled="caseForm.relevantChunkIds.length < 2"
+                    >
+                      对比型（需 ≥2 条切片）
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      command="multi-hop"
+                      :disabled="caseForm.relevantChunkIds.length < 2"
+                    >
+                      多跳型（需 ≥2 条切片）
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      command="negative-statement"
+                      :disabled="!caseForm.relevantChunkIds.length"
+                    >
+                      否定型（原文明确不支持）
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
             <el-input
               v-model="caseForm.query"
@@ -643,6 +674,7 @@
             />
             <div class="chunk-hint">
               草稿仅依据所选证据切片生成，不含引用编号；结果不会自动保存，仍需点击「保存」。
+              模型取「模型配置 → 评测标注」，未配置时回退对话模型。
               建议抽检后再用于语义评分，避免参考答案与模型答案同源导致指标虚高。
             </div>
           </div>
@@ -1490,12 +1522,16 @@ const generateReferenceDraft = async () => {
   }
 }
 
-/** AI 由证据切片反推问题草稿：只填问题输入框，用户可改后再保存 */
+/** AI 由证据切片反推问题草稿：caseType=fact 表示自动（沿用单点事实规则） */
 const queryDrafting = ref(false)
-const generateQueryDraft = async () => {
+const generateQueryDraft = async (caseType = 'fact') => {
   if (!detail.value) return
   if (!caseForm.relevantChunkIds.length) {
     ElMessage.warning('请先选择证据切片，再让 AI 反推问题')
+    return
+  }
+  if ((caseType === 'comparison' || caseType === 'multi-hop') && caseForm.relevantChunkIds.length < 2) {
+    ElMessage.warning('对比型 / 多跳型至少要选 2 条证据切片')
     return
   }
   if (caseForm.query.trim()) {
@@ -1510,10 +1546,19 @@ const generateQueryDraft = async () => {
   queryDrafting.value = true
   try {
     const res = await evalApi.generateQueryDraft(detail.value.id, {
-      relevantChunkIds: caseForm.relevantChunkIds
+      relevantChunkIds: caseForm.relevantChunkIds,
+      caseType: caseType === 'fact' ? undefined : caseType
     })
     caseForm.query = res.query
-    ElMessage.success('问题草稿已填入，请人工校对后保存')
+    if (caseType === 'fact') {
+      ElMessage.success('问题草稿已填入，请人工校对后保存')
+    } else {
+      // 题型与问题一起回填，省去用户再选一次；仍可手动修改
+      caseForm.caseType = res.caseType || caseType
+      ElMessage.success(
+        `${caseTypeLabel(caseForm.caseType)}问题草稿已填入，题型已同步，请人工校对后保存`
+      )
+    }
   } catch (e: any) {
     ElMessage.error(e?.message || '问题生成失败，请稍后重试')
   } finally {
@@ -1692,14 +1737,14 @@ const runForm = reactive({
   threshold: 0.3,
   bm25Threshold: 0,
   rrfK: 60,
-  enableRerank: true,
+  enableRerank: false,
   rerankStage: 'fuse_rerank' as 'fuse_rerank' | 'rerank_fuse',
   rerankThreshold: -4.5,
   candidateMultiplier: 3,
   maxCandidates: 100,
   rerankMaxDocs: 15,
   topN: 10,
-  rewriteMode: 'follow' as 'follow' | 'on' | 'off',
+  rewriteMode: 'off' as 'follow' | 'on' | 'off',
   enableAnswerGeneration: false,
   enableRefusal: false
 })
@@ -1722,7 +1767,7 @@ const loadEffectiveParams = async () => {
     runForm.rerankThreshold = num('rerank.minScore') ?? runForm.rerankThreshold
     runForm.rerankMaxDocs = num('rerank.maxDocs') ?? runForm.rerankMaxDocs
     runForm.topK = num('retrieval.topK') ?? runForm.topK
-    rewriteEffective.value = map['queryRewrite.enabled'] !== 'false'
+    rewriteEffective.value = map['queryRewrite.enabled'] === 'true'
   } catch {
     // 参数读取失败不阻塞弹窗，使用默认值
   }
@@ -1780,7 +1825,7 @@ const confirmCreateRun = async () => {
 }
 
 // enableRewrite 三态在前端展开为布尔值；"跟随"使用参数管理生效值
-const rewriteEffective = ref(true)
+const rewriteEffective = ref(false)
 const resolveRewrite = () => {
   if (runForm.rewriteMode === 'on') return true
   if (runForm.rewriteMode === 'off') return false

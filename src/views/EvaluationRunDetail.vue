@@ -335,7 +335,14 @@
             </span>
             <span v-if="semantic.judgeVersion"> · 判官 {{ semantic.judgeVersion }}</span>
             <span v-if="semantic.ragasVersion"> · RAGAS {{ semantic.ragasVersion }}</span>
-            <span v-if="semantic.promptHash"> · 提示词 {{ semantic.promptHash }}</span>
+            <el-tooltip
+              v-if="semantic.promptFingerprint"
+              :content="`指纹 ${semantic.promptFingerprint}（口径 ${semantic.fingerprintVersion || '-'}），与基线一致才可对比`"
+              placement="top"
+            >
+              <span class="semantic-fingerprint"> · 指纹 {{ semantic.promptFingerprint.slice(0, 12) }}</span>
+            </el-tooltip>
+            <span v-else-if="semantic.promptHash"> · 提示词 {{ semantic.promptHash }}</span>
           </div>
           <div v-if="semantic.baselineMetrics.length" class="semantic-baseline">
             <span class="semantic-baseline-title">较基线</span>
@@ -520,7 +527,7 @@
           </el-tag>
         </h3>
         <p class="section-note">
-          当前口径：{{ metricLevelLabel }}；分母为成功 Case 数；Precision 分母取实际返回去重项；NDCG 仅统计 @10；CANCELED 时展示已完成部分的指标。
+          当前口径：{{ metricLevelLabel }}；分母为成功 Case 数；Precision 分母固定为 K；NDCG 仅统计 @10；CANCELED 时展示已完成部分的指标。
         </p>
         <el-table :data="kRows" stripe size="default" class="k-table">
           <el-table-column prop="k" label="K" width="80" align="center">
@@ -601,7 +608,8 @@
         <h3 class="section-title">口径诊断</h3>
         <p class="section-note">
           同一次运行在不同判定口径下的结果对照：文档级最宽松，切片级要求 chunk_id 精确匹配，
-          内容级允许命中携带同样文本的重叠副本。主指标采用{{ metricLevelLabel }}，其余仅用于归因。
+          内容级允许命中携带同样文本的重叠副本（散文要求 ≥20~40 字连续公共片段，代码区要求 ≥60 字，
+          避免公共 API 前缀被误判为命中）。主指标采用{{ metricLevelLabel }}，其余仅用于归因。
         </p>
         <el-table :data="levelRows" stripe size="default" class="k-table">
           <el-table-column prop="label" label="口径" width="120" align="center" />
@@ -1008,7 +1016,7 @@ const run = ref<EvalRunDetailVO>({
     strategy: 'hybrid',
     topK: 10,
     enableRerank: false,
-    enableRewrite: true
+    enableRewrite: false
   },
   paramSnapshot: {},
   metricsSummary: null,
@@ -1562,7 +1570,7 @@ const metricEn = (key: string) => SEMANTIC_METRIC_EN[key] ?? ''
 const METRIC_TIPS: Record<string, string> = {
   hitRate: '前 K 条检索结果中包含正确证据的 Case 占比。只衡量「能否捞到」，不关心排在第几位。',
   recall: '前 K 条结果命中的标注证据项，占该 Case 全部标注证据项的比例，衡量该捞回的片段漏掉了多少。',
-  precision: '前 K 条结果中真正相关的条目占比，分母取实际返回的去重项数，衡量有没有混进无关片段。',
+  precision: '前 K 条结果中命中标注证据的条目数 ÷ K，分母固定为 K；文档级/切片级按 ID 去重计数，内容级按检索条目计数（同一标注块的多个副本会各计一次）。实际返回不足 K 条时仍按 K 作分母。',
   ndcg: '归一化折损累计增益：综合考虑前 K 条中正确证据的位置与数量，越靠前贡献越大，取值 0~1；当前仅统计 @10。',
   hitRateAt5: '前 5 条检索结果中包含正确证据的 Case 占比。只衡量「能否捞到」，不关心排在第几位。',
   hitRateAt10: '前 10 条检索结果中包含正确证据的 Case 占比，用于观察放宽条数后召回是否明显提升。',
@@ -1607,8 +1615,8 @@ const METRIC_HELP_GROUPS: { title: string; desc?: string; items: MetricHelpItem[
       {
         name: 'Precision@K',
         en: 'Precision',
-        calc: '前 K 条中命中标注的条目数 ÷ min(K, 实际返回的去重条数)，再对成功 Case 取平均。',
-        note: '衡量前 K 条里混进多少无关内容；分母取实际返回条数，避免返回不足 K 时被系统性压低。'
+        calc: '前 K 条中命中标注的条目数 ÷ K（分母固定为 K，实际返回不足 K 条时不再收缩），再对成功 Case 取平均。',
+        note: '文档级/切片级按 ID 去重计数；内容级按检索条目计数，同一标注块的多个副本会各计一次，因此分子可能超过标注块数。'
       },
       {
         name: 'NDCG@K',
@@ -2599,6 +2607,7 @@ onBeforeUnmount(() => {
 .semantic-metric-en { font-size: 11px; font-weight: 400; color: #94a3b8; letter-spacing: 0.2px; }
 .semantic-value { margin-top: 6px; font-size: 22px; font-weight: 600; color: #0f172a; }
 .semantic-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 12px; line-height: 1.7; font-size: 12px; color: #64748b; }
+.semantic-fingerprint { cursor: help; border-bottom: 1px dashed #cbd5e1; }
 .semantic-baseline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; }
 .semantic-baseline-title { font-weight: 600; color: #475569; }
 .semantic-diff { padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; white-space: nowrap; }

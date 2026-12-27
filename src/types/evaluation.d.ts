@@ -384,6 +384,8 @@ export interface EvalReferenceDraftRequest {
 /** 反推问题草稿请求：以所选证据切片为唯一依据 */
 export interface EvalQueryDraftRequest {
   relevantChunkIds: number[]
+  /** 出题题型；留空或传 fact 表示自动（单点事实型），可选 process/comparison/multi-hop/negative-statement */
+  caseType?: string
 }
 
 /** 语义评分指标均值 */
@@ -430,7 +432,14 @@ export interface EvalSemanticResultVO {
   coverage?: number | null
   judgeModel?: string | null
   judgeVersion?: string | null
+  /** 旧口径 16 位摘要，仅保留展示 */
   promptHash?: string | null
+  /** 64 位判官提示词指纹（sha256）：与基线一致才允许对比 */
+  promptFingerprint?: string | null
+  /** 指纹口径版本，如 prompt-v2；与基线不同即视为不可比 */
+  fingerprintVersion?: string | null
+  /** 覆写层版本快照：prompt key → 版本号 */
+  judgePromptVersions?: Record<string, string> | null
   ragasVersion?: string | null
   errorMessage?: string | null
   metrics: EvalSemanticMetricAvg[]

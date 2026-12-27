@@ -91,11 +91,11 @@ export const evalApi = {
   ): Promise<{ answer: string }> =>
     apiClient.post(`${BASE}/datasets/${datasetId}/cases/reference-draft`, data),
 
-  /** 基于证据切片反推问题草稿：只返回文本，不落库，需用户校对后保存 */
+  /** 基于证据切片反推问题草稿：只返回文本与生效题型，不落库，需用户校对后保存 */
   generateQueryDraft: (
     datasetId: number,
     data: EvalQueryDraftRequest
-  ): Promise<{ query: string }> =>
+  ): Promise<{ query: string; caseType?: string | null }> =>
     apiClient.post(`${BASE}/datasets/${datasetId}/cases/query-draft`, data),
 
   /** 提交生成任务，立即返回 taskId；生成过程在后台执行，需轮询 getGenerateTask */
