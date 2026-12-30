@@ -10,8 +10,8 @@
   >
     <template #header>
       <div class="edit-header">
-        <span class="edit-title">编辑文档: {{ fileName || '' }}</span>
-        <div class="view-switch">
+        <span class="edit-title">{{ readonly ? '预览文档' : '编辑文档' }}: {{ fileName || '' }}</span>
+        <div v-if="!readonly" class="view-switch">
           <el-tooltip content="源码编辑" placement="bottom">
             <span
               class="switch-btn"
@@ -60,8 +60,14 @@
 
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="$emit('update:visible', false)">取消</el-button>
-        <el-button type="primary" :loading="saving" :disabled="loading || !!error" @click="handleSave">
+        <el-button @click="$emit('update:visible', false)">{{ readonly ? '关闭' : '取消' }}</el-button>
+        <el-button
+          v-if="!readonly"
+          type="primary"
+          :loading="saving"
+          :disabled="loading || !!error"
+          @click="handleSave"
+        >
           保存
         </el-button>
       </div>
@@ -80,6 +86,8 @@ const props = defineProps<{
   visible: boolean
   documentId: number
   chunkCount: number
+  /** 只读预览模式：默认进入 Markdown 预览，隐藏视图切换与保存 */
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -100,7 +108,7 @@ const renderedContent = computed(() => {
 })
 
 const handleOpen = () => {
-  mode.value = 'code'
+  mode.value = props.readonly ? 'preview' : 'code'
   loadContent()
 }
 

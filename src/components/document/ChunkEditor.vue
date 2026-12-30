@@ -162,14 +162,48 @@ const estimateTokens = (text: string): number => {
   return Math.ceil(text.length / 3)
 }
 
+/** 上下文前缀标记，与后端 MarkdownDocumentChunker 保持一致 */
+const CONTEXT_PREFIX_MARKER = '**上下文**: '
+
+/** 接缝重叠的最小字符数，低于此长度视为巧合匹配 */
+const MIN_SEAM_OVERLAP_CHARS = 16
+
+/** 剥离切片文本开头的 **上下文** 头，返回正文 */
+const stripContextPrefix = (text: string): string => {
+  if (!text.startsWith(CONTEXT_PREFIX_MARKER)) return text
+  const newlineIdx = text.indexOf('\n')
+  if (newlineIdx < 0) return text
+  let bodyStart = newlineIdx + 1
+  while (bodyStart < text.length && text[bodyStart] === '\n') bodyStart++
+  return text.slice(bodyStart)
+}
+
+/** 裁掉 currBody 开头与 prevBody 结尾重复的重叠内容 */
+const stripSeamOverlap = (prevBody: string, currBody: string): string => {
+  if (!prevBody || !currBody) return currBody
+  const max = Math.min(prevBody.length, currBody.length)
+  for (let len = max; len >= MIN_SEAM_OVERLAP_CHARS; len--) {
+    if (prevBody.endsWith(currBody.slice(0, len))) {
+      return currBody.slice(len).replace(/^\s+/, '')
+    }
+  }
+  return currBody
+}
+
 const mergeChunks = (index: number) => {
   if (index >= chunks.value.length - 1) return
+  const first = chunks.value[index]
+  const next = chunks.value[index + 1]
+  // 后续块剥离自己的上下文头并去掉接缝重叠，避免合并后出现多个 **上下文** 与重复正文
+  const appended = stripSeamOverlap(stripContextPrefix(first.text), stripContextPrefix(next.text))
+  const mergedText = appended ? `${first.text.trimEnd()}\n\n${appended}` : first.text
+  const tokenRatio = next.text.length > 0 ? next.tokenCount / next.text.length : 0
   const merged = {
-    ...chunks.value[index],
-    text: chunks.value[index].text + '\n\n' + chunks.value[index + 1].text,
-    tokenCount: chunks.value[index].tokenCount + chunks.value[index + 1].tokenCount,
-    contextPrefix: chunks.value[index].contextPrefix,
-    metadata: { ...chunks.value[index].metadata }
+    ...first,
+    text: mergedText,
+    tokenCount: Math.max(1, first.tokenCount + Math.round(appended.length * tokenRatio)),
+    contextPrefix: first.contextPrefix,
+    metadata: { ...first.metadata }
   }
   chunks.value.splice(index, 2, merged)
 }

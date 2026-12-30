@@ -20,7 +20,11 @@
     </header>
 
     <!-- 统计口径提示：常驻占位，避免切换区间时出现/消失导致下方内容上下跳 -->
-    <div class="dash-banner" :class="{ 'is-warn': showWarning }">
+    <div
+      class="dash-banner"
+      :class="{ 'is-warn': showWarning, 'is-clickable': hasEstimated }"
+      @click="openEstimatedDialog"
+    >
       <el-icon class="banner-icon">
         <WarningFilled v-if="showWarning" />
         <InfoFilled v-else />
@@ -30,10 +34,37 @@
           当前有 {{ percent(summary.estimatedRatio) }} 的调用未拿到模型返回的真实 usage，这些记录按字符数估算，与账单可能存在偏差，请检查供应商是否回传 usage。
         </template>
         <template v-else>
-          统计口径：「云端计费」仅统计外部供应商（如 DashScope），本地 Ollama / ONNX 推理不计入成本。
+          统计口径：「云端计费」只统计走云端接口的花费（如阿里云百炼、OpenAI 兼容服务），本地 Ollama / ONNX 推理不计入成本。
         </template>
       </span>
+      <span v-if="hasEstimated" class="banner-action">查看估算明细 ›</span>
     </div>
+
+    <!-- 估算明细：点击提示条查看是哪些模型没有回传 usage -->
+    <el-dialog v-model="estimatedDialogVisible" title="未拿到 usage 的调用" width="640px" append-to-body>
+      <p class="estimated-tip">
+        {{ rangeLabel }}内共有 {{ summary.estimatedCalls.toLocaleString() }} 次调用没有拿到模型真实 usage，
+        Token 数按字符数估算。下表按「模型 + 接入方式」聚合，可据此定位是哪个模型需要开启 usage 回传。
+      </p>
+      <el-table v-if="estimatedRows.length" :data="estimatedRows" size="small" max-height="360">
+        <el-table-column label="模型" min-width="180">
+          <template #default="{ row }">{{ modelLabel(row.modelName) }}</template>
+        </el-table-column>
+        <el-table-column label="接入方式" min-width="140">
+          <template #default="{ row }">{{ providerLabel(row.provider) }}</template>
+        </el-table-column>
+        <el-table-column label="估算调用" width="100" align="right">
+          <template #default="{ row }">{{ row.calls.toLocaleString() }} 次</template>
+        </el-table-column>
+        <el-table-column label="Token（估算）" width="120" align="right">
+          <template #default="{ row }">{{ formatTokens(row.totalTokens) }}</template>
+        </el-table-column>
+      </el-table>
+      <div v-else class="estimated-empty">当前区间没有估算记录</div>
+      <template #footer>
+        <el-button size="small" @click="estimatedDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 指标卡 -->
     <section class="stat-grid">
@@ -171,19 +202,23 @@
         </div>
       </section>
 
-      <!-- 供应商 -->
-      <section class="panel provider-panel">
+      <!-- 按模型 -->
+      <section class="panel model-panel">
         <div class="panel-head">
-          <span class="panel-title">按供应商</span>
+          <span class="panel-title">按模型</span>
+          <span class="panel-sub">{{ rangeLabel }}</span>
         </div>
-        <div v-if="stats?.byProvider.length === 0" class="panel-empty">暂无数据</div>
-        <div v-for="row in stats?.byProvider ?? []" :key="row.provider" class="provider-item">
-          <span class="provider-name">{{ providerLabel(row.provider) }}</span>
-          <div class="provider-track">
-            <div class="provider-fill" :style="{ width: share(row.totalTokens) }"></div>
+        <div v-if="!stats?.byModel.length" class="panel-empty">暂无数据</div>
+        <div v-for="row in stats?.byModel ?? []" :key="row.modelName" class="model-item">
+          <div class="model-name">
+            <span class="model-name-main">{{ modelLabel(row.modelName) }}</span>
+            <span class="model-name-sub">{{ providerLabel(row.provider) }}</span>
           </div>
-          <span class="provider-value">{{ formatTokens(row.totalTokens) }}</span>
-          <span class="provider-calls">{{ row.calls.toLocaleString() }} 次</span>
+          <div class="model-track">
+            <div class="model-fill" :style="{ width: share(row.totalTokens) }"></div>
+          </div>
+          <span class="model-value">{{ formatTokens(row.totalTokens) }}</span>
+          <span class="model-calls">{{ row.calls.toLocaleString() }} 次</span>
         </div>
       </section>
     </template>
@@ -211,6 +246,17 @@ const summary = computed(() => stats.value?.summary ?? {
 
 /** 估算占比超阈值时提示条切换为告警样式；常驻占位，不引发重排 */
 const showWarning = computed(() => !!stats.value && stats.value.summary.estimatedRatio > 0.2)
+
+/** 有估算记录时提示条可点击，查看具体是哪些模型 */
+const hasEstimated = computed(() => summary.value.estimatedCalls > 0)
+const estimatedDialogVisible = ref(false)
+const estimatedRows = computed(() => stats.value?.estimatedByModel ?? [])
+
+const openEstimatedDialog = () => {
+  if (hasEstimated.value) {
+    estimatedDialogVisible.value = true
+  }
+}
 
 /** 当前统计区间文案：今日 / 近 N 天，避免把区间合计误读为当日用量 */
 const rangeLabel = computed(() => (days.value === 1 ? '今日' : `近 ${days.value} 天`))
@@ -333,7 +379,7 @@ const share = (value: number): string => {
   const max = Math.max(
     summary.value.allTokens,
     ...(stats.value?.byBiz ?? []).map((r) => r.totalTokens),
-    ...(stats.value?.byProvider ?? []).map((r) => r.totalTokens),
+    ...(stats.value?.byModel ?? []).map((r) => r.totalTokens),
     1
   )
   return `${Math.max(2, (value / max) * 100)}%`
@@ -356,15 +402,21 @@ const BIZ_COLORS: Record<string, string> = {
 const bizLabel = (bizType: string): string => BIZ_LABELS[bizType] ?? bizType
 const bizColor = (bizType: string): string => BIZ_COLORS[bizType] ?? '#909399'
 
+/** 接入方式用直白说法标注，避免只在看板里出现 DashScope / OpenAI 兼容这类术语 */
 const PROVIDER_LABELS: Record<string, string> = {
-  DASHSCOPE: 'DashScope（阿里云）',
-  OPENAI_COMPAT: 'OpenAI 兼容',
-  OLLAMA: 'Ollama（本地）',
-  ONNX: 'ONNX（本地）',
-  BOOTSTRAP: 'yml 兜底配置'
+  DASHSCOPE: '阿里云百炼',
+  OPENAI_COMPAT: 'OpenAI 兼容接口',
+  OLLAMA: '本地 Ollama',
+  ONNX: '本地 ONNX',
+  BOOTSTRAP: 'yml 兜底配置',
+  UNKNOWN: '来源未知'
 }
 
 const providerLabel = (provider: string): string => PROVIDER_LABELS[provider] ?? provider
+
+/** 模型名缺失的历史流水单独标注，避免显示成 UNKNOWN */
+const modelLabel = (modelName: string): string =>
+  !modelName || modelName === 'UNKNOWN' ? '未记录模型' : modelName
 
 // ---------- 数据加载 ----------
 const load = async () => {
@@ -445,6 +497,25 @@ onMounted(load)
     color: #b88230;
   }
 
+  &.is-clickable {
+    cursor: pointer;
+
+    &:hover {
+      background: #f1f5f9;
+    }
+    &.is-warn:hover {
+      background: #fbf0dd;
+    }
+  }
+
+  .banner-action {
+    flex: none;
+    margin-top: 1px;
+    font-size: 12px;
+    color: #409eff;
+    white-space: nowrap;
+  }
+
   .banner-icon {
     margin-top: 3px;
     font-size: 15px;
@@ -453,6 +524,20 @@ onMounted(load)
   .banner-text {
     flex: 1;
   }
+}
+
+.estimated-tip {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #64748b;
+}
+
+.estimated-empty {
+  padding: 24px 0;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
 }
 
 .stat-grid {
@@ -661,43 +746,59 @@ onMounted(load)
   font-variant-numeric: tabular-nums;
 }
 
-.provider-panel {
-  .provider-item {
+.model-panel {
+  .model-item {
     display: flex;
     align-items: center;
     gap: 12px;
     font-size: 13px;
 
-    & + .provider-item {
+    & + .model-item {
       margin-top: 12px;
     }
   }
-  .provider-name {
-    width: 150px;
+  .model-name {
+    width: 200px;
     flex: none;
-    color: #475569;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.35;
+    min-width: 0;
   }
-  .provider-track {
+  .model-name-main {
+    color: #475569;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .model-name-sub {
+    font-size: 11px;
+    color: #94a3b8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .model-track {
     flex: 1;
     height: 8px;
     border-radius: 4px;
     background: #f1f5f9;
     overflow: hidden;
   }
-  .provider-fill {
+  .model-fill {
     height: 100%;
     border-radius: 4px;
     background: #94a3b8;
     transition: width 0.3s ease;
   }
-  .provider-value {
+  .model-value {
     width: 86px;
     text-align: right;
     color: #1e293b;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
-  .provider-calls {
+  .model-calls {
     width: 76px;
     text-align: right;
     color: #94a3b8;

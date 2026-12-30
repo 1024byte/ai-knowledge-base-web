@@ -38,6 +38,7 @@
 
         <div
           v-if="item.content"
+          :ref="(el) => setContentRef(item.index, el)"
           class="rag-card-content"
           :class="{ 'is-expanded': expandedIndexes.has(item.index) }"
           v-html="renderContent(item)"
@@ -45,7 +46,7 @@
 
         <div class="rag-card-footer">
           <el-button
-            v-if="(item.content?.length ?? 0) > TRUNCATE_LEN"
+            v-if="overflowIndexes.has(item.index)"
             text
             size="small"
             type="primary"
@@ -72,13 +73,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { DocumentCopy, FullScreen } from '@element-plus/icons-vue'
 import type { SourceSegment } from '@/types/chat'
 import { renderMarkdown } from '@/utils/markdown'
-
-/** 超过该长度才显示"展开全文"，折叠本身由 CSS 高度裁剪实现 */
-const TRUNCATE_LEN = 120
 
 const props = defineProps<{
   sources: SourceSegment[]
@@ -91,14 +89,49 @@ const props = defineProps<{
 const listRef = ref<HTMLElement>()
 const expandedIndexes = ref<Set<number>>(new Set())
 const highlightedIndexes = ref<Set<number>>(new Set())
+/** 正文被 CSS 高度裁剪、实际发生溢出的片段 */
+const overflowIndexes = ref<Set<number>>(new Set())
+const contentEls = new Map<number, HTMLElement>()
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
+
+const setContentRef = (index: number, el: unknown) => {
+  if (el instanceof HTMLElement) contentEls.set(index, el)
+  else contentEls.delete(index)
+}
+
+/**
+ * 折叠由 CSS max-height 实现，是否显示「展开全文」必须按真实渲染高度判断：
+ * 按字符数判断会漏掉带标题、列表等行高较大的片段。
+ */
+const measureOverflow = () => {
+  const next = new Set<number>()
+  contentEls.forEach((el, index) => {
+    // 已展开的片段仍保留按钮，避免展开后测量为无溢出导致按钮消失
+    if (expandedIndexes.value.has(index) || el.scrollHeight > el.clientHeight + 1) {
+      next.add(index)
+    }
+  })
+  overflowIndexes.value = next
+}
 
 watch(
   () => props.sources,
-  () => {
+  async () => {
     expandedIndexes.value = new Set()
+    await nextTick()
+    measureOverflow()
   }
 )
+
+onMounted(async () => {
+  await nextTick()
+  measureOverflow()
+  window.addEventListener('resize', measureOverflow)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', measureOverflow)
+})
 
 /** 片段正文按 Markdown 渲染：文档切片本身含标题、代码围栏等语法 */
 const renderContent = (item: SourceSegment) => renderMarkdown(item.content ?? '')

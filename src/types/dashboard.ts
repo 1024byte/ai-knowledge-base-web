@@ -20,7 +20,10 @@ export interface TokenUsageBizRow {
   avgLatencyMs: number
 }
 
-export interface TokenUsageProviderRow {
+export interface TokenUsageModelRow {
+  /** 模型名（如 qwen-plus / gpt-4o-mini），历史数据缺失时为 UNKNOWN */
+  modelName: string
+  /** 该模型对应的接入方式，仅作来源标注 */
   provider: string
   calls: number
   totalTokens: number
@@ -37,6 +40,8 @@ export interface TokenUsageStats {
   endDate: string
   summary: TokenUsageSummary
   byBiz: TokenUsageBizRow[]
-  byProvider: TokenUsageProviderRow[]
+  byModel: TokenUsageModelRow[]
+  /** 估算记录明细（未拿到模型真实 usage 的调用，按模型 + 接入方式聚合） */
+  estimatedByModel: TokenUsageModelRow[]
   daily: TokenUsageDailyRow[]
 }

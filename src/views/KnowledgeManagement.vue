@@ -182,7 +182,7 @@
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
 
-        <el-table-column label="操作" width="190" fixed="right" align="center">
+        <el-table-column label="操作" width="230" fixed="right" align="center">
           <template #default="{ row }">
             <div class="action-btns">
               <el-tooltip :content="parseTooltip(row)" placement="top">
@@ -224,6 +224,15 @@
               <el-tooltip content="删除" placement="top">
                 <span class="action-btn delete-btn" @click="handleDelete(row)">
                   <el-icon :size="16"><Delete /></el-icon>
+                </span>
+              </el-tooltip>
+              <el-tooltip :content="previewTooltip(row)" placement="top">
+                <span
+                  class="action-btn preview-btn"
+                  :class="{ 'is-disabled': row.parseStatus !== 'parsed' }"
+                  @click="row.parseStatus === 'parsed' && handlePreview(row)"
+                >
+                  <el-icon :size="16"><View /></el-icon>
                 </span>
               </el-tooltip>
             </div>
@@ -314,6 +323,13 @@
       :chunk-count="editChunkCount"
       @saved="onContentSaved"
     />
+
+    <DocumentEdit
+      v-model:visible="previewVisible"
+      :document-id="previewDocumentId"
+      :chunk-count="0"
+      readonly
+    />
   </div>
 </template>
 
@@ -330,7 +346,8 @@ import {
   Connection,
   Document,
   Picture,
-  Files
+  Files,
+  View
 } from '@element-plus/icons-vue'
 import { knowledgeManagementApi } from '@/api/knowledge-management'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
@@ -352,6 +369,8 @@ const chunkEditorVectorized = ref(false)
 const editVisible = ref(false)
 const editDocumentId = ref(0)
 const editChunkCount = ref(0)
+const previewVisible = ref(false)
+const previewDocumentId = ref(0)
 const tableData = ref<KnowledgeDocument[]>([])
 const highlightId = ref<number | null>(null)
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
@@ -638,12 +657,13 @@ const pollParseStatus = async (documentId: number, intervalMs = 3000, timeoutMs 
         target.isVectorized = doc.isVectorized
       }
 
-      if (doc.errorMessage) {
-        ElMessage.error(`解析失败: ${doc.errorMessage}`)
+      if (doc.status === 3) {
+        ElMessage.error(`解析失败: ${doc.errorMessage || '未知错误'}`)
+      } else if (doc.errorMessage) {
+        // status=2 且带错误信息：重新解析失败但保留了上次成功结果，不能提示"解析失败"
+        ElMessage.warning(doc.errorMessage)
       } else if (doc.status === 2) {
         ElMessage.success(`文档「${doc.title || doc.fileName}」解析完成`)
-      } else if (doc.status === 3) {
-        ElMessage.error(`解析失败: ${doc.errorMessage || '未知错误'}`)
       } else {
         schedulePoll(poll, intervalMs)
       }
@@ -769,6 +789,15 @@ const handleEdit = (row: KnowledgeDocument) => {
 
 const onContentSaved = () => {
   fetchData()
+}
+
+const previewTooltip = (row: KnowledgeDocument): string => {
+  return row.parseStatus === 'parsed' ? '预览文档' : '请先完成解析'
+}
+
+const handlePreview = (row: KnowledgeDocument) => {
+  previewDocumentId.value = row.id
+  previewVisible.value = true
 }
 
 const handleDelete = async (row: KnowledgeDocument) => {
@@ -1068,6 +1097,17 @@ onUnmounted(() => {
 .delete-btn:hover {
   color: #ef4444;
   background: #fef2f2;
+}
+
+.preview-btn:hover {
+  color: #3b82f6;
+  background: #eff6ff;
+}
+
+.preview-btn.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+  pointer-events: none;
 }
 
 .dialog-footer {
