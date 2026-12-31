@@ -10,6 +10,8 @@ export interface KnowledgeBaseItem {
   createdAt: string
   updatedAt: string
   splitStrategy: string
+  /** 当前登录用户在该知识库中的角色，null 表示无权限 */
+  myRole?: string | null
 }
 
 export interface KnowledgeBaseCreateRequest {

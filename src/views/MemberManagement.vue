@@ -31,15 +31,6 @@
           <el-icon :size="16"><Plus /></el-icon>
           <span>添加成员</span>
         </el-button>
-        <el-button
-          v-if="canManage"
-          class="create-btn"
-          :disabled="selectedKbId === null"
-          @click="handleCreate"
-        >
-          <el-icon :size="16"><User /></el-icon>
-          <span>创建成员</span>
-        </el-button>
       </div>
     </div>
 
@@ -146,48 +137,6 @@
     </el-dialog>
 
     <el-dialog
-      v-model="createDialogVisible"
-      title="创建成员"
-      width="480px"
-      :close-on-click-modal="false"
-      destroy-on-close
-    >
-      <el-form
-        ref="createFormRef"
-        :model="createForm"
-        :rules="createFormRules"
-        label-width="90px"
-        label-position="right"
-      >
-        <el-form-item label="用户名" prop="username">
-          <el-input v-model="createForm.username" placeholder="请输入用户名" maxlength="50" show-word-limit />
-        </el-form-item>
-        <el-form-item label="初始密码" prop="password">
-          <el-input v-model="createForm.password" type="password" show-password placeholder="至少 6 位" />
-        </el-form-item>
-        <el-form-item label="角色" prop="role">
-          <el-select v-model="createForm.role" placeholder="请选择角色" style="width: 100%">
-            <el-option
-              v-for="r in roleOptions"
-              :key="r.value"
-              :label="r.label"
-              :value="r.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="邮箱" prop="email">
-          <el-input v-model="createForm.email" placeholder="选填" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <div class="dialog-footer">
-          <el-button @click="createDialogVisible = false">取消</el-button>
-          <el-button type="primary" :loading="submitting" @click="handleCreateSubmit">确认创建</el-button>
-        </div>
-      </template>
-    </el-dialog>
-
-    <el-dialog
       v-model="editDialogVisible"
       title="修改成员角色"
       width="420px"
@@ -223,7 +172,7 @@
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, User } from '@element-plus/icons-vue'
+import { Plus, Refresh } from '@element-plus/icons-vue'
 import { memberApi } from '@/api/member'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
 import type { KnowledgeBaseItem } from '@/types/knowledge-base'
@@ -258,15 +207,6 @@ const editForm = ref<{ userId: number | null; username: string; role: MemberRole
   role: 'VIEWER'
 })
 
-const createDialogVisible = ref(false)
-const createFormRef = ref<FormInstance>()
-const createForm = ref<{ username: string; password: string; role: MemberRole; email: string }>({
-  username: '',
-  password: '',
-  role: 'VIEWER',
-  email: ''
-})
-
 const roleMap: Record<MemberRole, string> = {
   OWNER: '所有者',
   ADMIN: '管理员',
@@ -279,16 +219,6 @@ const addFormRules: FormRules = {
   role: [{ required: true, message: '请选择角色', trigger: 'change' }]
 }
 
-const createFormRules: FormRules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [
-    { required: true, message: '请输入初始密码', trigger: 'blur' },
-    { min: 6, message: '密码至少 6 位', trigger: 'blur' }
-  ],
-  role: [{ required: true, message: '请选择角色', trigger: 'change' }],
-  email: [{ type: 'email', message: '邮箱格式不正确', trigger: 'blur' }]
-}
-
 const headerCellStyle = {
   background: '#f8fafc',
   color: '#64748b',
@@ -299,8 +229,13 @@ const headerCellStyle = {
 
 const currentUserId = computed(() => userStore.user?.userId)
 
+/** 新账号由系统管理员在「账号管理」创建，这里只负责把已有用户加入知识库 */
 const currentRole = computed<MemberRole | undefined>(() => {
-  return members.value.find((m) => m.userId === currentUserId.value)?.role
+  const fromMembers = members.value.find((m) => m.userId === currentUserId.value)?.role
+  if (fromMembers) return fromMembers
+  // 创建者与公开库访问者可能不在成员表中，回落到列表接口下发的 myRole
+  const kbRole = kbOptions.value.find((kb) => kb.id === selectedKbId.value)?.myRole
+  return (kbRole as MemberRole | null | undefined) ?? undefined
 })
 
 const canManage = computed(() => {
@@ -353,13 +288,14 @@ const handleKbChange = () => {
 }
 
 const handleSearchUsers = async (keyword: string) => {
-  if (!keyword || !keyword.trim()) {
+  const kbId = selectedKbId.value
+  if (!keyword || !keyword.trim() || kbId === null) {
     userOptions.value = []
     return
   }
   userSearchLoading.value = true
   try {
-    userOptions.value = await memberApi.searchUsers(keyword.trim())
+    userOptions.value = await memberApi.searchUsers(keyword.trim(), kbId)
   } catch {
     userOptions.value = []
   } finally {
@@ -388,36 +324,6 @@ const handleAddSubmit = async () => {
     })
     ElMessage.success('成员添加成功')
     addDialogVisible.value = false
-    fetchMembers()
-  } catch {
-    // 错误提示已由请求拦截器统一处理
-  } finally {
-    submitting.value = false
-  }
-}
-
-const handleCreate = () => {
-  createForm.value = { username: '', password: '', role: 'VIEWER', email: '' }
-  createDialogVisible.value = true
-  nextTick(() => {
-    createFormRef.value?.clearValidate()
-  })
-}
-
-const handleCreateSubmit = async () => {
-  const valid = await createFormRef.value?.validate().catch(() => false)
-  if (!valid || selectedKbId.value === null) return
-
-  submitting.value = true
-  try {
-    await memberApi.createMember(selectedKbId.value, {
-      username: createForm.value.username,
-      password: createForm.value.password,
-      role: createForm.value.role,
-      email: createForm.value.email || undefined
-    })
-    ElMessage.success('成员创建成功')
-    createDialogVisible.value = false
     fetchMembers()
   } catch {
     // 错误提示已由请求拦截器统一处理

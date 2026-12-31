@@ -177,7 +177,7 @@ const handleLogin = async () => {
       const target = typeof redirect === "string" && redirect.startsWith("/") ? redirect : "/home"
       router.push(target)
     } catch {
-      ElMessage.error("用户名或密码错误")
+      // 错误提示已由请求拦截器统一弹出，这里不再重复提示
     } finally {
       loading.value = false
     }

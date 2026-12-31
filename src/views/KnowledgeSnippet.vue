@@ -251,12 +251,9 @@ import { knowledgeBaseApi } from '@/api/knowledgeBase'
 import { chunkApi } from '@/api/knowledge-chunk'
 import ChunkEditDialog from '@/components/chunk/ChunkEditDialog.vue'
 import ChunkSplitDialog from '@/components/chunk/ChunkSplitDialog.vue'
-import { useUserStore } from '@/stores/user'
 import type { KnowledgeDocument } from '@/types/knowledge-management'
 import type { KnowledgeBaseItem } from '@/types/knowledge-base'
 import type { ChunkListResponse, ChunkVectorStatus, SavedChunkItem } from '@/types/knowledge-chunk'
-
-const userStore = useUserStore()
 
 const route = useRoute()
 
@@ -270,11 +267,13 @@ const headerCellStyle = {
 
 const EDITOR_ROLES = ['OWNER', 'ADMIN', 'EDITOR']
 
-const canEdit = computed(() => {
-  const role = (userStore.user?.role || '').toUpperCase()
-  if (!role) return true
-  return EDITOR_ROLES.includes(role)
+/** 当前所选知识库的库内角色：列表接口下发的 myRole，未知时视为不可编辑 */
+const currentKbRole = computed(() => {
+  const kb = knowledgeBases.value.find((item) => item.id === selectedKbId.value)
+  return (kb?.myRole || '').toUpperCase()
 })
+
+const canEdit = computed(() => EDITOR_ROLES.includes(currentKbRole.value))
 
 const docLoading = ref(false)
 const docLoadingMore = ref(false)

@@ -56,7 +56,7 @@
             {{ expandedIndexes.has(item.index) ? '收起' : '展开全文' }}
           </el-button>
           <el-button
-            v-if="item.docId != null && item.previewUrl"
+            v-if="item.docId != null"
             text
             size="small"
             type="primary"
@@ -76,6 +76,7 @@
 import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { DocumentCopy, FullScreen } from '@element-plus/icons-vue'
 import type { SourceSegment } from '@/types/chat'
+import { knowledgeManagementApi } from '@/api/knowledge-management'
 import { renderMarkdown } from '@/utils/markdown'
 
 const props = defineProps<{
@@ -159,17 +160,20 @@ const focusCitation = (indexes: number[]) => {
 }
 
 /**
- * previewUrl 形如 /api/documents/12/content，而 VITE_API_BASE_URL 形如 http://host/api，
- * 直接拼接会变成 /api/api/...，必须去掉 base 末尾的 /api。
+ * 原文预览必须带鉴权：走 JSON 接口取文本再转 Blob 打开，
+ * 不再直接 window.open 匿名可访问的 /api/documents/{id}/content。
  */
-const resolvePreviewUrl = (previewUrl: string) => {
-  const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/api\/?$/, '')
-  return `${base}${previewUrl}`
-}
-
-const openOriginal = (item: SourceSegment) => {
-  if (!item.previewUrl) return
-  window.open(resolvePreviewUrl(item.previewUrl), '_blank')
+const openOriginal = async (item: SourceSegment) => {
+  if (!item.docId) return
+  try {
+    const res = await knowledgeManagementApi.getContent(item.docId)
+    const blob = new Blob([res.content ?? ''], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    window.open(url, '_blank')
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  } catch {
+    // 错误提示由 apiClient 响应拦截器统一弹出
+  }
 }
 
 defineExpose({ focusCitation })

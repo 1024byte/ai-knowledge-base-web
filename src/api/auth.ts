@@ -31,6 +31,11 @@ export interface UserInfoResponse {
   role: string
 }
 
+export interface ChangePasswordRequest {
+  oldPassword: string
+  newPassword: string
+}
+
 export const authApi = {
   login: (data: LoginRequest): Promise<LoginResponse> => {
     return apiClient.post('/auth/login', data)
@@ -46,5 +51,9 @@ export const authApi = {
 
   logout: (): Promise<void> => {
     return apiClient.post('/auth/logout')
+  },
+
+  changePassword: (data: ChangePasswordRequest): Promise<void> => {
+    return apiClient.put('/auth/password', data)
   }
 }

@@ -741,8 +741,58 @@
                       <div class="answer-content" v-html="renderMarkdown(caseDetails[row.id]?.referenceAnswer ?? '')"></div>
                     </div>
                     <div v-if="caseDetails[row.id]?.generatedAnswer" class="answer-block">
-                      <div class="answer-label">模型答案</div>
-                      <div class="answer-content" v-html="renderMarkdown(caseDetails[row.id]?.generatedAnswer ?? '')"></div>
+                      <div class="answer-label">
+                        模型答案
+                        <el-tooltip
+                          content="角标是送入模型的上下文编号（父块合并、三明治重排后与召回排名不同），点击可查看对应片段"
+                          placement="top"
+                        >
+                          <el-icon class="answer-label-hint"><QuestionFilled /></el-icon>
+                        </el-tooltip>
+                      </div>
+                      <div
+                        class="answer-content"
+                        v-html="renderMarkdown(caseDetails[row.id]?.generatedAnswer ?? '')"
+                        v-citation="{
+                          indexes: (caseDetails[row.id]?.answerSources ?? []).map((s) => s.index),
+                          onCite: (nums: number[]) => openAnswerCitation(row, nums)
+                        }"
+                      ></div>
+                      <div
+                        v-if="activeAnswerCitation && activeAnswerCitation.caseRowId === row.id"
+                        class="answer-citation-panel"
+                      >
+                        <div class="answer-citation-head">
+                          <span class="answer-citation-title">引用片段</span>
+                          <el-button text size="small" @click="activeAnswerCitation = null">关闭</el-button>
+                        </div>
+                        <div
+                          v-for="item in activeAnswerCitation.items"
+                          :key="item.index"
+                          class="answer-citation-item"
+                        >
+                          <div class="answer-citation-meta">
+                            <span class="answer-citation-no">[{{ item.index }}]</span>
+                            <span class="answer-citation-source">{{ item.source || '未知来源' }}</span>
+                            <span class="muted-text">切片 {{ item.chunkId ?? '-' }}</span>
+                          </div>
+                          <div class="answer-citation-text">
+                            {{ item.content || '该切片正文不在召回快照中' }}
+                          </div>
+                        </div>
+                      </div>
+                      <p
+                        v-if="caseDetails[row.id]?.answerSources?.length"
+                        class="answer-citation-note"
+                      >
+                        [n] 为提示词上下文编号，与下方「召回结果」的 #排名不同：点击角标可核对该编号实际引用的片段。
+                      </p>
+                      <p
+                        v-else-if="hasCitationNumbers(caseDetails[row.id]?.generatedAnswer)"
+                        class="answer-citation-note is-warn"
+                      >
+                        本次运行未保存引用映射（该能力为后续新增），重新运行评测后可点击角标核对引用片段。
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -786,6 +836,15 @@
                   <div class="recall-main">
                     <div class="recall-source">
                       {{ item.source }}
+                      <el-tooltip
+                        v-if="citedIndexes(row, item.chunkId).length"
+                        :content="`模型答案引用了该片段：${citedIndexes(row, item.chunkId).map((n) => `[${n}]`).join('')}`"
+                        placement="top"
+                      >
+                        <el-tag size="small" type="primary" effect="plain" class="hit-tag">
+                          被引用 {{ citedIndexes(row, item.chunkId).map((n) => `[${n}]`).join('') }}
+                        </el-tag>
+                      </el-tooltip>
                       <el-tooltip
                         v-if="row.relevantDocumentIds.includes(item.documentId)"
                         content="该片段所属文档在评测集标注的相关文档内（文档级命中的判定依据）"
@@ -988,6 +1047,7 @@ import {
 import { evalApi } from '@/api/evaluation'
 import BaselineComparePanel from '@/components/evaluation/BaselineComparePanel.vue'
 import type {
+  EvalAnswerSource,
   EvalRunCaseDetailVO,
   EvalRunCaseVO,
   EvalRunDetailVO,
@@ -995,6 +1055,7 @@ import type {
   EvalSemanticResultVO
 } from '@/types/evaluation'
 import { renderMarkdown } from '@/utils/markdown'
+import { vCitation } from '@/directives/citation'
 import { caseTypeLabel } from '@/utils/evalCaseType'
 
 const route = useRoute()
@@ -1029,6 +1090,45 @@ const cases = ref<EvalRunCaseVO[]>([])
 /** caseId -> 详情；null 表示加载失败/无快照 */
 const caseDetails = ref<Record<number, EvalRunCaseDetailVO | null>>({})
 const caseLoadingIds = ref<Set<number>>(new Set())
+
+/** 当前展开的引用片段：模型答案角标 [n] → 实际送入提示词的子切片 */
+const activeAnswerCitation = ref<{
+  caseRowId: number
+  items: Array<EvalAnswerSource & { content?: string }>
+} | null>(null)
+
+/**
+ * 打开答案角标对应的引用片段。
+ *
+ * <p>编号按提示词上下文顺序分配（父块合并 + 三明治重排），与召回结果的 #排名不同，
+ * 因此必须按 answerSources 映射再回查召回快照拿正文，不能直接用编号当排名。</p>
+ */
+function openAnswerCitation(row: EvalRunCaseVO, nums: number[]) {
+  const detail = caseDetails.value[row.id]
+  const sources = detail?.answerSources ?? []
+  const recallItems = detail?.resultSnapshot?.results?.final ?? []
+  const items = nums.map((num) => {
+    const matched = sources.find((source) => source.index === num)
+    if (!matched) {
+      return { index: num, chunkId: null, source: '', content: '' } as unknown as EvalAnswerSource
+    }
+    const recall = recallItems.find((item) => item.chunkId === matched.chunkId)
+    return { ...matched, content: recall?.content ?? '' }
+  })
+  activeAnswerCitation.value = { caseRowId: row.id, items }
+}
+
+/** 某个召回片段在模型答案中被引用的编号，用于在召回列表里标出「被引用 [n]」 */
+function citedIndexes(row: EvalRunCaseVO, chunkId: number): number[] {
+  const sources = caseDetails.value[row.id]?.answerSources ?? []
+  return sources.filter((source) => source.chunkId === chunkId).map((source) => source.index)
+}
+
+/** 答案里是否出现了 [n] 形式的引用编号 */
+function hasCitationNumbers(answer: string | null | undefined): boolean {
+  return !!answer && /\[\d+(?:\s*[,，]\s*\d+)*\]/.test(answer)
+}
+
 const showSnapshot = ref(false)
 /** 指标说明弹窗：集中展示每个指标的计算方式 */
 const metricHelpVisible = ref(false)
@@ -1964,6 +2064,100 @@ onBeforeUnmount(() => {
       padding: 1px 4px;
       border-radius: 3px;
       font-size: 12px;
+    }
+  }
+
+  .answer-label-hint {
+    margin-left: 4px;
+    font-size: 12px;
+    color: #94a3b8;
+    vertical-align: -1px;
+    cursor: help;
+  }
+
+  /* 引用角标：与对话页保持同一视觉，点击查看对应片段 */
+  :deep(.cite-badge) {
+    display: inline-block;
+    margin: 0 1px;
+    padding: 0 4px;
+    font-size: 11px;
+    line-height: 16px;
+    color: #2563eb;
+    background: #dbeafe;
+    border-radius: 4px;
+    cursor: pointer;
+    vertical-align: super;
+    transition: background 0.15s;
+
+    &:hover {
+      background: #bfdbfe;
+    }
+    &.is-disabled {
+      color: #94a3b8;
+      background: #f1f5f9;
+      cursor: default;
+    }
+  }
+
+  .answer-citation-panel {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    border-radius: 4px;
+  }
+
+  .answer-citation-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+
+  .answer-citation-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+  }
+
+  .answer-citation-item + .answer-citation-item {
+    margin-top: 8px;
+  }
+
+  .answer-citation-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .answer-citation-no {
+    color: #2563eb;
+    font-weight: 600;
+  }
+
+  .answer-citation-source {
+    color: #475569;
+  }
+
+  .answer-citation-text {
+    margin-top: 4px;
+    max-height: 120px;
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #64748b;
+    white-space: pre-wrap;
+  }
+
+  .answer-citation-note {
+    margin: 8px 0 0;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #94a3b8;
+
+    &.is-warn {
+      color: #b88230;
     }
   }
 }

@@ -3,13 +3,12 @@ import type {
   MemberItem,
   UserSearchItem,
   AddMemberRequest,
-  CreateMemberRequest,
   UpdateMemberRoleRequest
 } from '@/types/member'
 
 export const memberApi = {
-  searchUsers: (keyword: string): Promise<UserSearchItem[]> => {
-    return apiClient.get('/users/search', { params: { keyword } })
+  searchUsers: (keyword: string, kbId: number): Promise<UserSearchItem[]> => {
+    return apiClient.get('/users/search', { params: { keyword, kbId } })
   },
 
   getMembers: (kbId: number): Promise<MemberItem[]> => {
@@ -18,10 +17,6 @@ export const memberApi = {
 
   addMember: (kbId: number, data: AddMemberRequest): Promise<null> => {
     return apiClient.post(`/knowledge-bases/${kbId}/members`, data)
-  },
-
-  createMember: (kbId: number, data: CreateMemberRequest): Promise<null> => {
-    return apiClient.post(`/knowledge-bases/${kbId}/members/create`, data)
   },
 
   updateMemberRole: (kbId: number, userId: number, data: UpdateMemberRoleRequest): Promise<null> => {

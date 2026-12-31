@@ -18,13 +18,6 @@ export interface AddMemberRequest {
   role: MemberRole
 }
 
-export interface CreateMemberRequest {
-  username: string
-  password: string
-  role: MemberRole
-  email?: string
-}
-
 export interface UpdateMemberRoleRequest {
   role: MemberRole
 }

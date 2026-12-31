@@ -325,6 +325,14 @@ export interface EvalRunCaseVO {
 }
 
 /** Run Case 详情（含完整召回测试响应） */
+/** 模型答案引用映射：[n] → 送入提示词的子切片（编号按上下文顺序，与召回排名不同） */
+export interface EvalAnswerSource {
+  index: number
+  chunkId: number
+  documentId: number
+  source: string
+}
+
 export interface EvalRunCaseDetailVO extends EvalRunCaseVO {
   retrievedDocumentIds: number[]
   retrievedScores: number[]
@@ -332,6 +340,8 @@ export interface EvalRunCaseDetailVO extends EvalRunCaseVO {
   referenceAnswer: string | null
   /** 生成层评测：模型生成的答案 */
   generatedAnswer: string | null
+  /** 模型答案的引用映射，历史运行无此数据 */
+  answerSources: EvalAnswerSource[] | null
   resultSnapshot: RecallTestResult | null
 }
 

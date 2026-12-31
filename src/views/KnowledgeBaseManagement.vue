@@ -22,11 +22,12 @@
         </el-select>
       </div>
       <div class="toolbar-right">
-        <el-button class="add-btn" @click="handleAdd">
+        <el-button v-if="isSystemAdmin" class="add-btn" @click="handleAdd">
           <el-icon :size="16"><Plus /></el-icon>
           <span>新增</span>
         </el-button>
         <el-button
+          v-if="isSystemAdmin"
           class="batch-delete-btn"
           :disabled="selectedIds.length === 0"
           @click="handleBatchDelete"
@@ -85,10 +86,10 @@
                   <el-icon :size="16"><UserFilled /></el-icon>
                 </span>
               </el-tooltip>
-              <span class="action-btn edit-btn" @click="handleEdit(row)">
+              <span v-if="canEditRow(row)" class="action-btn edit-btn" @click="handleEdit(row)">
                 <el-icon :size="16"><Edit /></el-icon>
               </span>
-              <span class="action-btn delete-btn" @click="handleDelete(row)">
+              <span v-if="canDeleteRow(row)" class="action-btn delete-btn" @click="handleDelete(row)">
                 <el-icon :size="16"><Delete /></el-icon>
               </span>
             </div>
@@ -297,6 +298,7 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 import { Search, Plus, Edit, Delete, UserFilled } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
+import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 import type {
   KnowledgeBaseItem,
@@ -306,6 +308,14 @@ import type {
 } from '@/types/knowledge-base'
 
 const router = useRouter()
+
+const userStore = useUserStore()
+
+/** 建库是系统级能力，仅系统管理员可操作 */
+const isSystemAdmin = computed(() => (userStore.user?.role || '').toUpperCase() === 'ADMIN')
+/** 改库要求库内 ADMIN/OWNER，删库要求 OWNER，与后端口径一致 */
+const canEditRow = (row: KnowledgeBaseItem) => ['OWNER', 'ADMIN'].includes((row.myRole || '').toUpperCase())
+const canDeleteRow = (row: KnowledgeBaseItem) => (row.myRole || '').toUpperCase() === 'OWNER'
 
 const searchName = ref('')
 const searchStatus = ref<number | ''>('')

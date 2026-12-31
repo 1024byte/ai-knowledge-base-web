@@ -1,5 +1,6 @@
 ﻿import { createRouter, createWebHistory, RouteRecordRaw } from 'vue-router'
-import { getToken } from '@/utils/auth'
+import { ElMessage } from 'element-plus'
+import { getToken, getUserInfo } from '@/utils/auth'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -32,7 +33,8 @@ const routes: RouteRecordRaw[] = [
         name: 'AIModelConfig',
         component: () => import('@/views/AIModelConfig.vue'),
         meta: {
-          title: 'AI模型配置'
+          title: 'AI模型配置',
+          systemAdminOnly: true
         }
       },
       {
@@ -40,7 +42,8 @@ const routes: RouteRecordRaw[] = [
         name: 'PromptTemplate',
         component: () => import('@/views/PromptTemplate.vue'),
         meta: {
-          title: 'Prompt模板管理'
+          title: 'Prompt模板管理',
+          systemAdminOnly: true
         }
       },
       {
@@ -96,7 +99,8 @@ const routes: RouteRecordRaw[] = [
         name: 'ParamManagement',
         component: () => import('@/views/ParameterManagement.vue'),
         meta: {
-          title: '参数管理'
+          title: '参数管理',
+          systemAdminOnly: true
         }
       },
       {
@@ -105,6 +109,15 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/MemberManagement.vue'),
         meta: {
           title: '成员管理'
+        }
+      },
+      {
+        path: 'user-admin',
+        name: 'UserAdmin',
+        component: () => import('@/views/UserAdmin.vue'),
+        meta: {
+          title: '账号管理',
+          systemAdminOnly: true
         }
       },
       {
@@ -164,6 +177,15 @@ router.beforeEach((to, _from, next) => {
   if (to.name === 'Login' && token) {
     next({ name: 'KnowledgeManagement' })
     return
+  }
+
+  if (to.meta.systemAdminOnly) {
+    const role = (getUserInfo()?.role || '').toUpperCase()
+    if (role !== 'ADMIN') {
+      ElMessage.warning('当前账号无权访问该页面')
+      next({ name: 'Home' })
+      return
+    }
   }
 
   next()
