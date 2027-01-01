@@ -23,4 +23,6 @@ export interface CreateAccountRequest {
   password: string
   email?: string
   role?: SystemRole
+  /** 默认知识库：选了就以只读身份加入，登录后立刻有内容可看 */
+  defaultKbId?: number
 }

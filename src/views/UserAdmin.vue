@@ -114,6 +114,18 @@
             <el-radio value="ADMIN">系统管理员</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="默认知识库" prop="defaultKbId">
+          <el-select
+            v-model="createForm.defaultKbId"
+            clearable
+            filterable
+            placeholder="不加入知识库（可选）"
+            style="width: 100%"
+          >
+            <el-option v-for="kb in kbOptions" :key="kb.id" :label="kb.name" :value="kb.id" />
+          </el-select>
+          <div class="form-hint">选中后新账号会以「只读」身份加入该库</div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <div class="dialog-footer">
@@ -167,9 +179,11 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { userAdminApi } from '@/api/userAdmin'
+import { knowledgeBaseApi } from '@/api/knowledgeBase'
 import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 import type { AccountStatus, AdminUserItem, SystemRole } from '@/types/userAdmin'
+import type { KnowledgeBaseOption } from '@/types/knowledge-base'
 
 const userStore = useUserStore()
 const currentUserId = computed(() => userStore.user?.userId)
@@ -219,12 +233,23 @@ const handleReset = () => {
 // ---------- 新建账号 ----------
 const createVisible = ref(false)
 const createFormRef = ref<FormInstance>()
-const createForm = ref<{ username: string; password: string; email: string; role: SystemRole }>({
+const createForm = ref<{ username: string; password: string; email: string; role: SystemRole; defaultKbId?: number }>({
   username: '',
   password: '',
   email: '',
   role: 'USER'
 })
+
+/** 新建账号时可选的默认知识库 */
+const kbOptions = ref<KnowledgeBaseOption[]>([])
+
+const loadKbOptions = async () => {
+  try {
+    kbOptions.value = await knowledgeBaseApi.getSelectable()
+  } catch {
+    kbOptions.value = []
+  }
+}
 
 const passwordRule = {
   validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
@@ -251,8 +276,11 @@ const createRules: FormRules = {
 }
 
 const openCreate = () => {
-  createForm.value = { username: '', password: '', email: '', role: 'USER' }
+  createForm.value = { username: '', password: '', email: '', role: 'USER', defaultKbId: undefined }
   createVisible.value = true
+  if (kbOptions.value.length === 0) {
+    loadKbOptions()
+  }
 }
 
 const submitCreate = async () => {
@@ -264,7 +292,8 @@ const submitCreate = async () => {
       username: createForm.value.username.trim(),
       password: createForm.value.password,
       email: createForm.value.email || undefined,
-      role: createForm.value.role
+      role: createForm.value.role,
+      defaultKbId: createForm.value.defaultKbId ?? undefined
     })
     ElMessage.success('账号创建成功')
     createVisible.value = false
@@ -434,6 +463,13 @@ onMounted(fetchList)
 .dialog-tip {
   margin-top: 8px;
   font-size: 12px;
+  color: #94a3b8;
+}
+
+.form-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
   color: #94a3b8;
 }
 
